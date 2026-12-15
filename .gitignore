@@ -1,0 +1,7 @@
+build/
+build32/
+.vscode/
+*.exe
+config.ini
+M8AX-Minero.Log
+-M8AX-NerdMinerV2-PG-M8AX-Logs/

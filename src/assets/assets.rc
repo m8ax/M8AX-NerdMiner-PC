@@ -1,0 +1,11 @@
+// Icono del programa: logo M8AX (m8ax.ico multi-tamano 16..256,
+// generado con tools/make_icon.py desde las imagenes originales).
+// El id 1, el mas bajo, es el que Windows usa como icono del .exe
+// en el Explorador; main.cpp lo carga tambien para la ventana, la
+// barra de tareas y la bandeja del sistema.
+1 ICON "m8ax.ico"
+
+// Imagenes originales de M8AX (RGB565) embebidas en el ejecutable.
+// Generado el .bin con tools/convert_images.py desde images_320_170.h
+// y images_bottom_320_70.h del firmware.
+101 RCDATA "m8ax_images.bin"

@@ -1,0 +1,1864 @@
+// M8AX - Minero PC: Stratum V1 Y Los Hilos Que Muelen SHA-256
+#include "miner.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <deque>
+#include <cctype>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <mutex>
+#include <utility>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <netdb.h>
+#include <unistd.h>
+#include <sys/select.h>
+#endif
+
+namespace m8ax
+{
+
+    int64_t nowEpoch()
+    {
+        return std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    }
+
+    std::vector<std::string> formatHashrateVariants(double hs)
+    {
+        struct Unit
+        {
+            double scale;
+            const char *name;
+        };
+        static const Unit units[] = {{1e12, "TH/s"}, {1e9, "GH/s"}, {1e6, "MH/s"}, {1e3, "KH/s"}, {1.0, "H/s"}};
+        const Unit *unit = &units[4];
+        for (const auto &u : units)
+        {
+            // Por Debajo De 1000 KH/s Se Queda En KH/s ( 999.99 KH/s ). Al Llegar A 1000 KH/s Salta A 1.00
+            // MH/s, Y Asi Para Arriba.
+            if (hs >= u.scale)
+            {
+                unit = &u;
+                break;
+            }
+        }
+        double value = hs / unit->scale;
+        // Si Al Redondear A 2 Decimales Saldria 1000.00, Mejor Subir De Unidad.
+        if (value >= 999.995 && unit != &units[0])
+        {
+            unit--;
+            value = hs / unit->scale;
+        }
+        std::vector<std::string> out;
+        char buf[64];
+        for (int decimals : {2, 1, 0})
+        {
+            snprintf(buf, sizeof buf, "%.*f %s", decimals, value, unit->name);
+            std::string candidate = buf;
+            if (out.empty() || out.back() != candidate)
+                out.push_back(candidate);
+        }
+        return out;
+    }
+
+    std::string formatHashrate(double hs)
+    {
+        return formatHashrateVariants(hs).front();
+    }
+
+    // ---------- Hex Y JSON Minimo ----------
+    static int hexVal(char c)
+    {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    }
+    static std::vector<uint8_t> hexToBytes(const std::string &hex)
+    {
+        std::vector<uint8_t> out;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2)
+        {
+            int hi = hexVal(hex[i]), lo = hexVal(hex[i + 1]);
+            if (hi < 0 || lo < 0)
+                break;
+            out.push_back(uint8_t((hi << 4) | lo));
+        }
+        return out;
+    }
+    static std::string bytesToHex(const uint8_t *data, size_t len)
+    {
+        static const char *d = "0123456789abcdef";
+        std::string s;
+        s.reserve(len * 2);
+        for (size_t i = 0; i < len; i++)
+        {
+            s += d[data[i] >> 4];
+            s += d[data[i] & 15];
+        }
+        return s;
+    }
+    static uint32_t hexToU32(const std::string &hex)
+    {
+        uint32_t v = 0;
+        for (char c : hex)
+        {
+            int h = hexVal(c);
+            if (h < 0)
+                break;
+            v = (v << 4) | uint32_t(h);
+        }
+        return v;
+    }
+    static std::string jsonEscape(const std::string &s)
+    {
+        std::string o;
+        for (char c : s)
+        {
+            if (c == '"' || c == '\\')
+                o += '\\';
+            o += c;
+        }
+        return o;
+    }
+
+    // Es Una Notificacion Con Ese Metodo, Si O No? Buscar El Nombre A Secas No Vale: La Respuesta Al
+    // Subscribe Trae "mining.set_difficulty" Y "mining.notify" Dentro De Result, Y Se Tragaria Como
+    // Notificacion. Entonces Extranonce1 Nunca Se Guardaba Y Los Shares Salian Invalidos.
+    static bool isMethod(const std::string &line, const char *method)
+    {
+        size_t p = line.find("\"method\"");
+        if (p == std::string::npos)
+            return false;
+        size_t q = line.find(method, p);
+        if (q == std::string::npos)
+            return false;
+        // Entre "Method" Y El Nombre Solo Puede Haber Dos Puntos, Espacios Y La Comilla.
+        for (size_t i = p + 8; i < q; i++)
+            if (line[i] != ':' && line[i] != ' ' && line[i] != '"')
+                return false;
+        return true;
+    }
+
+    // Parser JSON Minimo, Solo Lo Que Necesita Stratum: Cadenas, Numeros, true/false/null, Arrays Y Objetos
+    // Anidados. El Objeto De Arriba De Cada Linea ( id/result/error/method/params ) Puede Venir En El Orden
+    // Que La Pool Quiera Mandarlo.
+    struct JsonVal
+    {
+        enum Type
+        {
+            Str,
+            Num,
+            Bool,
+            Null,
+            Arr,
+            Obj
+        } type = Null;
+        std::string str;
+        double num = 0;
+        bool boolean = false;
+        std::vector<JsonVal> arr;
+        std::vector<std::pair<std::string, JsonVal>> obj;
+        const JsonVal *find(const char *key) const
+        {
+            if (type != Obj)
+                return nullptr;
+            for (const auto &kv : obj)
+                if (kv.first == key)
+                    return &kv.second;
+            return nullptr;
+        }
+    };
+    struct JsonParser
+    {
+        const std::string &s;
+        size_t i = 0;
+        explicit JsonParser(const std::string &str) : s(str) {}
+        void ws()
+        {
+            while (i < s.size() && (s[i] == ' ' || s[i] == '\t' ||
+                                    s[i] == '\r' || s[i] == '\n'))
+                i++;
+        }
+        bool parseString(std::string &out)
+        {
+            if (i >= s.size() || s[i] != '"')
+                return false;
+            i++;
+            out.clear();
+            while (i < s.size() && s[i] != '"')
+            {
+                if (s[i] == '\\' && i + 1 < s.size())
+                {
+                    i++;
+                    switch (s[i])
+                    {
+                    case 'n':
+                        out += '\n';
+                        break;
+                    case 't':
+                        out += '\t';
+                        break;
+                    case 'r':
+                        out += '\r';
+                        break;
+                    case 'u': // \uXXXX: En Stratum No Aparece, Se Deja '?'
+                        out += '?';
+                        if (i + 4 < s.size())
+                            i += 4;
+                        break;
+                    default:
+                        out += s[i];
+                        break;
+                    }
+                    i++;
+                }
+                else
+                {
+                    out += s[i++];
+                }
+            }
+            if (i >= s.size())
+                return false;
+            i++; // Comilla De Cierre
+            return true;
+        }
+        bool parseValue(JsonVal &v, int depth = 0)
+        {
+            if (depth > 32)
+                return false; // Pool Rota U Hostil: Que No Reviente La Pila
+            ws();
+            if (i >= s.size())
+                return false;
+            if (s[i] == '"')
+            {
+                v.type = JsonVal::Str;
+                return parseString(v.str);
+            }
+            if (s[i] == '[')
+            {
+                v.type = JsonVal::Arr;
+                i++;
+                ws();
+                if (i < s.size() && s[i] == ']')
+                {
+                    i++;
+                    return true;
+                }
+                while (true)
+                {
+                    JsonVal el;
+                    if (!parseValue(el, depth + 1))
+                        return false;
+                    v.arr.push_back(std::move(el));
+                    ws();
+                    if (i < s.size() && s[i] == ',')
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (i < s.size() && s[i] == ']')
+                    {
+                        i++;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            if (s[i] == '{')
+            {
+                v.type = JsonVal::Obj;
+                i++;
+                ws();
+                if (i < s.size() && s[i] == '}')
+                {
+                    i++;
+                    return true;
+                }
+                while (true)
+                {
+                    ws();
+                    std::string key;
+                    if (!parseString(key))
+                        return false;
+                    ws();
+                    if (i >= s.size() || s[i] != ':')
+                        return false;
+                    i++;
+                    JsonVal val;
+                    if (!parseValue(val, depth + 1))
+                        return false;
+                    v.obj.push_back({key, std::move(val)});
+                    ws();
+                    if (i < s.size() && s[i] == ',')
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (i < s.size() && s[i] == '}')
+                    {
+                        i++;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            if (s.compare(i, 4, "true") == 0)
+            {
+                i += 4;
+                v.type = JsonVal::Bool;
+                v.boolean = true;
+                return true;
+            }
+            if (s.compare(i, 5, "false") == 0)
+            {
+                i += 5;
+                v.type = JsonVal::Bool;
+                v.boolean = false;
+                return true;
+            }
+            if (s.compare(i, 4, "null") == 0)
+            {
+                i += 4;
+                v.type = JsonVal::Null;
+                return true;
+            }
+            char *end = nullptr;
+            v.num = std::strtod(s.c_str() + i, &end);
+            if (end == s.c_str() + i)
+                return false;
+            i = size_t(end - s.c_str());
+            v.type = JsonVal::Num;
+            return true;
+        }
+    };
+    // Parsea La Linea Entera Como Un Valor JSON, El Objeto De Arriba.
+    static bool parseTopJson(const std::string &line, JsonVal &out)
+    {
+        JsonParser parser(line);
+        if (!parser.parseValue(out))
+            return false;
+        parser.ws();
+        return parser.i >= line.size();
+    }
+    // Busca El Valor De "Params" En La Linea Y Lo Parsea Como JSON De Verdad.
+    static bool parseParams(const std::string &line, JsonVal &out)
+    {
+        JsonVal top;
+        if (parseTopJson(line, top))
+        {
+            const JsonVal *params = top.find("params");
+            if (!params)
+                return false;
+            out = *params;
+            return true;
+        }
+        // Respaldo Para Lineas Que No Parsean Enteras: Buscar "Params" A Secas.
+        size_t p = line.find("\"params\"");
+        if (p == std::string::npos)
+            return false;
+        p = line.find(':', p + 8);
+        if (p == std::string::npos)
+            return false;
+        JsonParser parser(line);
+        parser.i = p + 1;
+        return parser.parseValue(out);
+    }
+    // Entero Desde Un JsonVal Numerico O Desde Una Cadena Numerica ( "1", "4" ).
+    static bool jsonValToInt(const JsonVal &v, long long &out)
+    {
+        if (v.type == JsonVal::Num)
+        {
+            if (v.num != double((long long)v.num))
+                return false;
+            out = (long long)v.num;
+            return true;
+        }
+        if (v.type == JsonVal::Str)
+        {
+            const char *begin = v.str.c_str();
+            char *end = nullptr;
+            long long parsed = std::strtoll(begin, &end, 10);
+            if (end == begin)
+                return false;
+            while (*end == ' ' || *end == '\t')
+                end++;
+            if (*end != '\0')
+                return false;
+            out = parsed;
+            return true;
+        }
+        return false;
+    }
+    // Descripcion Corta Del Campo "Error" De La Pool, O "" Si No Hay Error: Ausente, Null, False, Cadena
+    // Vacia O Array De Nulls.
+    static std::string describePoolError(const JsonVal *err)
+    {
+        if (!err)
+            return "";
+        switch (err->type)
+        {
+        case JsonVal::Null:
+            return "";
+        case JsonVal::Bool:
+            return err->boolean ? "error=true" : "";
+        case JsonVal::Num:
+            return err->num == 0 ? ""
+                                 : "error=" + std::to_string((long long)err->num);
+        case JsonVal::Str:
+            return err->str.empty() ? "" : "error=\"" + err->str + "\"";
+        case JsonVal::Arr:
+        {
+            // Formato Clasico: [Codigo, "Mensaje", Datos]
+            std::string msg;
+            for (const auto &el : err->arr)
+            {
+                if (el.type == JsonVal::Str && !el.str.empty())
+                {
+                    msg = el.str;
+                    break;
+                }
+            }
+            long long code = 0;
+            bool hasCode = !err->arr.empty() && jsonValToInt(err->arr[0], code);
+            if ((!hasCode || code == 0) && msg.empty())
+                return "";
+            return "error=[" + (hasCode ? std::to_string(code) : std::string("?")) +
+                   (msg.empty() ? "" : ", \"" + msg + "\"") + "]";
+        }
+        case JsonVal::Obj:
+        {
+            const JsonVal *m = err->find("message");
+            if (m && m->type == JsonVal::Str && !m->str.empty())
+                return "error=\"" + m->str + "\"";
+            return err->obj.empty() ? "" : "error={objeto}";
+        }
+        }
+        return "";
+    }
+
+    bool parseStratumResponseId(const std::string &line, int &id,
+                                std::string &error)
+    {
+        JsonVal top;
+        if (!parseTopJson(line, top) || top.type != JsonVal::Obj)
+        {
+            error = "La Linea No Es Un Objeto JSON";
+            return false;
+        }
+        const JsonVal *method = top.find("method");
+        if (method && method->type == JsonVal::Str && !method->str.empty())
+        {
+            error = "es una Notificacion (" + method->str + "), No Una Respuesta";
+            return false;
+        }
+        const JsonVal *idVal = top.find("id");
+        if (!idVal)
+        {
+            error = "Respuesta Sin Campo id";
+            return false;
+        }
+        if (idVal->type == JsonVal::Null)
+        {
+            error = "Respuesta Con id Null";
+            return false;
+        }
+        long long parsed = 0;
+        if (!jsonValToInt(*idVal, parsed))
+        {
+            error = "id No Entero (" +
+                    (idVal->type == JsonVal::Str ? "\"" + idVal->str + "\""
+                                                 : std::string("tipo raro")) +
+                    ")";
+            return false;
+        }
+        id = int(parsed);
+        return true;
+    }
+
+    bool parseSubscribeResponse(const std::string &line, SubscribeResult &out,
+                                std::string &error)
+    {
+        JsonVal top;
+        if (!parseTopJson(line, top) || top.type != JsonVal::Obj)
+        {
+            error = "La Respuesta No Es Un Objeto JSON";
+            return false;
+        }
+        int id = 0;
+        if (!parseStratumResponseId(line, id, error))
+            return false;
+        if (id != 1)
+        {
+            error = "id=" + std::to_string(id) + ", Esperaba id=1 (Subscribe)";
+            return false;
+        }
+        std::string poolError = describePoolError(top.find("error"));
+        if (!poolError.empty())
+        {
+            error = "La Pool Rechazo El Subscribe: " + poolError;
+            return false;
+        }
+        const JsonVal *result = top.find("result");
+        if (!result || result->type == JsonVal::Null)
+        {
+            error = "Respuesta Sin Result (O Result Null) Y Sin Error";
+            return false;
+        }
+        // Extranonce1 Y Extranonce2_size, Segun La Forma Que Traiga Result.
+        const JsonVal *en1 = nullptr;
+        const JsonVal *en2Size = nullptr;
+        if (result->type == JsonVal::Arr)
+        {
+            if (result->arr.size() >= 2 &&
+                (result->arr[0].type == JsonVal::Arr ||
+                 result->arr[0].type == JsonVal::Null))
+            {
+                // Clasico: [[Subs...], "Extranonce1", Extranonce2_size]
+                en1 = &result->arr[1];
+                if (result->arr.size() >= 3)
+                    en2Size = &result->arr[2];
+            }
+            else if (!result->arr.empty())
+            {
+                // Sin Subs: ["Extranonce1", Extranonce2_size]
+                en1 = &result->arr[0];
+                if (result->arr.size() >= 2)
+                    en2Size = &result->arr[1];
+            }
+        }
+        else if (result->type == JsonVal::Obj)
+        {
+            en1 = result->find("extranonce1");
+            en2Size = result->find("extranonce2_size");
+            if (!en2Size)
+                en2Size = result->find("extranonce2Size");
+        }
+        if (!en1)
+        {
+            error = "Result Con Forma No Reconocida (Sin Extranonce1)";
+            return false;
+        }
+        if (en1->type == JsonVal::Str)
+        {
+            std::string hex = en1->str;
+            if (hex.rfind("0x", 0) == 0 || hex.rfind("0X", 0) == 0)
+                hex = hex.substr(2);
+            if (hex.find_first_not_of("0123456789abcdefABCDEF") !=
+                std::string::npos)
+            {
+                error = "Extranonce1 No Es Hexadecimal: \"" + en1->str + "\"";
+                return false;
+            }
+            if (hex.size() % 2 == 1)
+                hex = "0" + hex; // Byte Suelto: "Abc" Pasa A "0abc"
+            out.extranonce1Hex = hex;
+        }
+        else if (en1->type == JsonVal::Num)
+        {
+            long long v = 0;
+            if (!jsonValToInt(*en1, v) || v < 0)
+            {
+                error = "Extranonce1 Numerico No Valido";
+                return false;
+            }
+            char buf[32];
+            snprintf(buf, sizeof buf, "%llx", v);
+            std::string hex = buf;
+            if (hex.size() % 2 == 1)
+                hex = "0" + hex;
+            out.extranonce1Hex = hex;
+        }
+        else
+        {
+            error = "Extranonce1 No Es Una Cadena";
+            return false;
+        }
+        out.extranonce2Size = 4; // Por Defecto, Si La Pool No Lo Manda
+        if (en2Size && en2Size->type != JsonVal::Null)
+        {
+            long long sz = 0;
+            if (!jsonValToInt(*en2Size, sz) || sz < 0 || sz > 16)
+            {
+                error = "Extranonce2_Size No Valido (Fuera De 0..16 O No Numerico)";
+                return false;
+            }
+            out.extranonce2Size = int(sz);
+        }
+        return true;
+    }
+    // El Result Booleano De Una Respuesta ( Authorize O Share ), Venga El Orden De Campos Que Venga. False
+    // Si No Hay Un Result True.
+    static bool responseResultIsTrue(const std::string &line)
+    {
+        JsonVal top;
+        if (parseTopJson(line, top))
+        {
+            const JsonVal *result = top.find("result");
+            if (result)
+            {
+                if (result->type == JsonVal::Bool)
+                    return result->boolean;
+                if (result->type == JsonVal::Str)
+                    return result->str == "true";
+                if (result->type == JsonVal::Num)
+                    return result->num != 0;
+                return false;
+            }
+        }
+        return line.find("\"result\":true") != std::string::npos ||
+               line.find("\"result\": true") != std::string::npos;
+    }
+
+    bool parseMiningNotify(const std::string &line, NotifyJob &out, std::string &error)
+    {
+        JsonVal params;
+        if (!parseParams(line, params) || params.type != JsonVal::Arr)
+        {
+            error = "Params No Es Un Array JSON";
+            return false;
+        }
+        // Params: [Job, Prevhash, Coinb1, Coinb2, [Merkle...], Version, Nbits, Ntime, Clean]
+        if (params.arr.size() < 9)
+        {
+            error = "Params Con Solo " + std::to_string(params.arr.size()) + " Elementos";
+            return false;
+        }
+        auto needStr = [&](size_t idx, std::string &dst, const char *what)
+        {
+            if (params.arr[idx].type != JsonVal::Str)
+            {
+                error = std::string(what) + " No Es Una Cadena";
+                return false;
+            }
+            dst = params.arr[idx].str;
+            return true;
+        };
+        if (!needStr(0, out.jobId, "job") || !needStr(1, out.prevHashHex, "prevhash") ||
+            !needStr(2, out.coinbase1Hex, "coinbase1") ||
+            !needStr(3, out.coinbase2Hex, "coinbase2") ||
+            !needStr(5, out.versionHex, "version") ||
+            !needStr(6, out.nbitsHex, "nbits") ||
+            !needStr(7, out.ntimeHex, "ntime"))
+            return false;
+        if (params.arr[4].type != JsonVal::Arr)
+        {
+            error = "Merkle No Es Un Array";
+            return false;
+        }
+        out.merkleHex.clear();
+        for (const auto &branch : params.arr[4].arr)
+        {
+            if (branch.type != JsonVal::Str)
+            {
+                error = "rama Merkle No Es Una Cadena";
+                return false;
+            }
+            out.merkleHex.push_back(branch.str);
+        }
+        out.cleanJobs = params.arr[8].type == JsonVal::Bool && params.arr[8].boolean;
+        return true;
+    }
+
+    // ---------- La Clase ----------
+    StratumMiner::StratumMiner(const Config &cfg) : cfg_(cfg)
+    {
+        unsigned hw = std::thread::hardware_concurrency();
+        threadCount_ = cfg_.threads > 0 ? cfg_.threads : int(hw ? hw : 4);
+        threadCount_ = std::max(1, std::min(threadCount_, 256));
+        engine_ = selectShaEngine(cfg_.engine);
+        stats_.engineName = shaEngineName(engine_);
+    }
+    StratumMiner::~StratumMiner() { stop(); }
+
+    void StratumMiner::start()
+    {
+        if (running_.exchange(true))
+            return;
+        stats_.startEpoch = nowEpoch();
+#ifdef _WIN32
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+        netThread_ = std::thread(&StratumMiner::netLoop, this);
+        statsThread_ = std::thread(&StratumMiner::statsLoop, this);
+        for (int i = 0; i < threadCount_; i++)
+            workers_.emplace_back(&StratumMiner::workerLoop, this, i);
+    }
+
+    void StratumMiner::stop()
+    {
+        if (!running_.exchange(false))
+            return;
+        closeSocket();
+        if (netThread_.joinable())
+            netThread_.join();
+        if (statsThread_.joinable())
+            statsThread_.join();
+        for (auto &t : workers_)
+            if (t.joinable())
+                t.join();
+        workers_.clear();
+        // Winsock Se Deja Iniciado, Que Lo Comparte El Servidor Web
+    }
+
+    bool StratumMiner::connectSocket()
+    {
+        addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo *res = nullptr;
+        std::string portStr = std::to_string(cfg_.port);
+        if (getaddrinfo(cfg_.pool.c_str(), portStr.c_str(), &hints, &res) != 0 || !res)
+            return false;
+        intptr_t s = -1;
+        for (addrinfo *ai = res; ai; ai = ai->ai_next)
+        {
+            s = intptr_t(socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol));
+            if (s < 0)
+                continue;
+#ifdef _WIN32
+            DWORD timeoutMs = 30000;
+            setsockopt((SOCKET)s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeoutMs, sizeof timeoutMs);
+#else
+            timeval tv{30, 0};
+            setsockopt(int(s), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+#endif
+            if (connect(
+#ifdef _WIN32
+                    (SOCKET)s,
+#else
+                    int(s),
+#endif
+                    ai->ai_addr, int(ai->ai_addrlen)) == 0)
+                break;
+#ifdef _WIN32
+            closesocket((SOCKET)s);
+#else
+            close(int(s));
+#endif
+            s = -1;
+        }
+        freeaddrinfo(res);
+        if (s < 0)
+            return false;
+        sock_ = s;
+        return true;
+    }
+
+    void StratumMiner::closeSocket()
+    {
+        intptr_t s = sock_.exchange(-1);
+        if (s >= 0)
+        {
+#ifdef _WIN32
+            shutdown((SOCKET)s, SD_BOTH);
+            closesocket((SOCKET)s);
+#else
+            shutdown(int(s), SHUT_RDWR);
+            close(int(s));
+#endif
+        }
+    }
+
+    bool StratumMiner::sendLine(const std::string &line)
+    {
+        std::lock_guard<std::mutex> lk(sendMutex_);
+        intptr_t s = sock_;
+        if (s < 0)
+            return false;
+        std::string data = line + "\n";
+        size_t sent = 0;
+        while (sent < data.size())
+        {
+            int n = int(send(
+#ifdef _WIN32
+                (SOCKET)s,
+#else
+                int(s),
+#endif
+                data.c_str() + sent, int(data.size() - sent), 0));
+            if (n <= 0)
+                return false;
+            sent += size_t(n);
+        }
+        return true;
+    }
+
+    // Log De Diagnostico Junto Al exe ( M8AX-Minero.Log ), Sin Wallet Completa, Sin Password Y Sin Tokens.
+    // Es Para Poder Mandarlo Si No Mina Y Ver Que Pasa.
+    std::string StratumMiner::maskedWallet() const
+    {
+        const std::string &w = cfg_.wallet;
+        if (w.size() <= 12)
+            return w.substr(0, 4) + "...";
+        return w.substr(0, 6) + "..." + w.substr(w.size() - 4);
+    }
+    void StratumMiner::logConsole(const std::string &msg)
+    {
+        std::function<void(const std::string &)> sink;
+        {
+            std::lock_guard<std::mutex> lk(sinkMutex_);
+            sink = consoleSink_;
+        }
+        if (sink)
+            sink(msg);
+    }
+    std::string StratumMiner::effectiveWorker() const
+    {
+        std::string w = cfg_.worker;
+        // Solo Caracteres Seguros Para Un Nombre De Worker De Pool.
+        for (char &c : w)
+            if (!std::isalnum((unsigned char)c) && c != '-' && c != '_')
+                c = '-';
+        while (!w.empty() && w.front() == '-')
+            w.erase(w.begin());
+        while (!w.empty() && w.back() == '-')
+            w.pop_back();
+        return w.empty() ? "M8AX-PC" : w;
+    }
+    std::string StratumMiner::userName() const
+    {
+        if (workerFallback_.load())
+            return cfg_.wallet;
+        return cfg_.wallet + "." + effectiveWorker();
+    }
+    // Dificultad Sugerida Segun El Hashrate: Hashes Por Share = Diff * 2^32, Asi Que Para Mas O Menos 1
+    // Share Cada 8 s, Diff = Hashrate * 8 / 2^32. 24 MH/s -> 0.0447, 1 MH/s ( Atom ) -> 0.00186, 500 MH/s
+    // -> 0.93. Con La Dificultad Baja Del Firmware ( 0.00015 ) Un PC Manda Unos 16 shares/s Y Hay Pools (
+    // Bitronics ) Que Asi Marcan 0 H/s; Sugiriendo Acorde Al PC, La Pool Ya Puede Calcular El Hashrate.
+    // Nunca Se Sugiere Por Debajo De La Dificultad Que La Pool Ya Impuso, Ni Por Debajo De 0.00015, Ni Mas
+    // De 16.
+    double StratumMiner::computeSuggestedDifficulty() const
+    {
+        double hr = stats_.hashrate.load();
+        if (hr <= 0)
+            return suggestedDiff_;
+        double diff = hr * 8.0 / 4294967296.0;
+        diff = std::max(diff, 0.00015);
+        diff = std::max(diff, stats_.poolDifficulty.load());
+        diff = std::min(diff, 16.0);
+        return diff;
+    }
+    double StratumMiner::effectiveSubmitDifficulty() const
+    {
+        // El Share Solo Se Envia Si Cumple La Mayor De: Dificultad Que La Pool
+        // Impuso Con set_difficulty, Dificultad Que Le Sugerimos ( Bitronics
+        // Puede Aplicarla Sin Avisar Con Otro set_difficulty: Enviando A La
+        // De La Pool, 0.0005, Con Sugerida 0.032, Casi Todo Salia Rechazado )
+        // Y El Suelo Aprendido De Rechazos Por Dificultad Baja.
+        double d = stats_.poolDifficulty.load();
+        d = std::max(d, stats_.suggestedDifficulty.load());
+        d = std::max(d, submitDiffFloor_.load());
+        return d > 0 ? d : 0.00015;
+    }
+    void StratumMiner::logDiag(const std::string &msg, bool toConsole)
+    {
+        if (toConsole)
+            logConsole("M8AX - Minero: " + msg);
+        std::string dir = ".";
+        size_t slash = cfg_.path.find_last_of("\\/");
+        if (slash != std::string::npos)
+            dir = cfg_.path.substr(0, slash);
+        // El Log Se Llama M8AX-Minero.Log, Asi Exacto, Junto Al exe. En
+        // Windows El Viejo Con Otro Caso Es El Mismo Fichero ( Ahi Las
+        // Mayusculas No Distinguen ), Asi Que No Se Duplica Nada.
+        // Tope 2 MB: Que No Crezca A 600 MB Minando Meses. Cada 200
+        // Lineas Se Mira El Tamano Y Si Pasa De 2 MB Se Queda La Ultima
+        // Mitad ( ~1 MB ), Cortando Por Un Salto De Linea Para No Dejar
+        // Una Linea Partida. Los Rechazos Con Su Motivo Se Escriben
+        // Siempre; Lo Que Se Poda Es Lo Viejo, No Lo Importante.
+        static std::mutex logMutex;
+        static int desdeUltimaMira = 0;
+        std::lock_guard<std::mutex> lk(logMutex);
+        std::string ruta = dir + "/M8AX-Minero.Log";
+        if (++desdeUltimaMira >= 200)
+        {
+            desdeUltimaMira = 0;
+            std::ifstream in(ruta, std::ios::binary | std::ios::ate);
+            if (in && in.tellg() > 2 * 1024 * 1024)
+            {
+                std::streamoff tam = in.tellg();
+                in.seekg(tam - 1024 * 1024);
+                std::string cola((std::istreambuf_iterator<char>(in)),
+                                 std::istreambuf_iterator<char>());
+                in.close();
+                size_t nl = cola.find('\n');
+                if (nl != std::string::npos)
+                    cola.erase(0, nl + 1);
+                std::ofstream out(ruta, std::ios::binary | std::ios::trunc);
+                if (out)
+                {
+                    out << "M8AX - Log Podado A 2 MB, Se Guarda La Ultima "
+                           "mitad. Lo de antes ya no importa.\n";
+                    out << cola;
+                }
+            }
+        }
+        std::ofstream f(ruta, std::ios::app);
+        if (!f)
+            return;
+        char ts[32];
+        std::time_t t = std::time(nullptr);
+        std::strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", std::localtime(&t));
+        f << ts << "  " << msg << "\n";
+    }
+    // Lee Una Linea Con Timeout, Para El Handshake Secuencial Como El Firmware.
+    bool StratumMiner::readLineTimeout(std::string &buffer, std::string &line, int timeoutMs)
+    {
+        auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeoutMs);
+        while (running_)
+        {
+            size_t pos = buffer.find('\n');
+            if (pos != std::string::npos)
+            {
+                line = buffer.substr(0, pos);
+                buffer.erase(0, pos + 1);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                return true;
+            }
+            auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                return false;
+            int remain = int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 deadline - now)
+                                 .count());
+            intptr_t sock = sock_;
+            if (sock < 0)
+                return false;
+            fd_set rf;
+            FD_ZERO(&rf);
+#ifdef _WIN32
+            FD_SET((SOCKET)sock, &rf);
+            timeval tv{remain / 1000, (remain % 1000) * 1000};
+            int r = select(0, &rf, nullptr, nullptr, &tv);
+#else
+            FD_SET(int(sock), &rf);
+            timeval tv{remain / 1000, (remain % 1000) * 1000};
+            int r = select(int(sock) + 1, &rf, nullptr, nullptr, &tv);
+#endif
+            if (r < 0)
+            {
+                socketDead_ = true;
+                return false;
+            }
+            if (r == 0)
+                continue;
+            char chunk[8192];
+            int n = int(recv(
+#ifdef _WIN32
+                (SOCKET)sock,
+#else
+                int(sock),
+#endif
+                chunk, sizeof chunk, 0));
+            if (n <= 0)
+            {
+                socketDead_ = true;
+                return false;
+            }
+            buffer.append(chunk, size_t(n));
+        }
+        return false;
+    }
+
+    // Nombres Y User-Agent Del Subscribe, En Orden De Intento: Primero El Nombre Original Largo ( Con BARRA
+    // ) En Cualquier Pool, Y Si El Subscribe No Entra, Un Unico Reintento Por Ciclo De Conexion Con
+    // NerdMinerV2/<Version>.
+    std::vector<std::string> subscribeUserAgents()
+    {
+        return {"NerdMinerV2-MvIiIaX.M8AX-----YouTube.Com-BARRA-M8AX/V10.03.77",
+                "NerdMinerV2/V10.03.77"};
+    }
+
+    bool StratumMiner::trySubscribe(const std::string &ua, std::string &buffer,
+                                    std::string &failReason)
+    {
+        subscribeDone_ = false;
+        subscribeRejected_ = false;
+        subscribeError_.clear();
+        awaitingSubscribe_ = true;
+        currentUa_ = ua;
+        // Nada De Extranonce De La Conexion Anterior: Si Esta Respuesta No Trae Extranonce1, No Vale Dar El
+        // Subscribe Por Bueno Con El Viejo.
+        {
+            std::lock_guard<std::mutex> lk(extranonceMutex_);
+            extranonce1Hex_.clear();
+        }
+        extranonce2Size_ = 4;
+        if (!sendLine("{\"id\": 1, \"method\": \"mining.subscribe\", \"params\": [\"" +
+                      ua + "\"]}"))
+        {
+            awaitingSubscribe_ = false;
+            failReason = "No Se Pudo Enviar El Subscribe (Socket Caido)";
+            logDiag("Subscribe Fallido Con UA=" + ua + ": " + failReason);
+            return false;
+        }
+        logDiag("-> mining.subscribe id=1 UA=" + ua);
+        // Deadline Total De 15 s. Antes Eran 10 s Por Linea Y Maximo 20 Lineas, Asi Que 21 Notificaciones
+        // Antes Que La Respuesta Ya Lo Daban Por Perdido. Lo Que Llegue Mientras Tanto Se Procesa Con
+        // handleLine ( set_difficulty, Notify Y set_extranonce No Se Pierden ), Y Al Llegar El Extranonce1
+        // Se Rehace El Job Si El Notify Llego Antes.
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(15);
+        std::string line;
+        for (int lines = 0; running_ && lines < 1000; lines++)
+        {
+            auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                break;
+            int remainMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   deadline - now)
+                                   .count());
+            if (!readLineTimeout(buffer, line, remainMs))
+                break;
+            if (!line.empty())
+                handleLine(line);
+            if (subscribeDone_ || subscribeRejected_)
+                break;
+        }
+        awaitingSubscribe_ = false;
+        if (subscribeDone_)
+        {
+            logDiag("Subscribe OK Con UA=" + ua);
+            return true;
+        }
+        if (!running_)
+            failReason = "Detenido Durante La Espera Del Subscribe";
+        else if (subscribeRejected_)
+            failReason = subscribeError_;
+        else if (socketDead_ || sock_ < 0)
+            failReason = "La Pool Cerro La Conexion Tras El Subscribe Sin "
+                         "responder (o el socket murio)";
+        else
+            failReason = "Sin Respuesta Valida Al Subscribe En 15 S";
+        logDiag("Subscribe Fallido Con UA=" + ua + ": " + failReason);
+        return false;
+    }
+
+    void StratumMiner::netLoop()
+    {
+        // Se Autoriza Como wallet.worker ( Worker De config.ini, M8AX-PC Por Defecto ) Para Que En La Web
+        // De La Pool Se Vea El Nombre Y No Solo La Direccion BTC. Si La Pool Rechaza Ese Authorize, Se
+        // Reintenta Solo Con La Wallet ( Ver handleLine ), Para No Romper Pools Que No Acepten Worker.
+        {
+            std::lock_guard<std::mutex> lk(stats_.textMutex);
+            stats_.workerName = effectiveWorker();
+        }
+        logDiag("=== Arranque M8AX NerdMiner PC - Pool " + cfg_.pool + ":" +
+                std::to_string(cfg_.port) + " Wallet " + maskedWallet() +
+                (cfg_.walletIsExample() ? " (EJEMPLO!)" : "") +
+                " Worker " + effectiveWorker() + " Motor " + engineName() +
+                " Hilos " + std::to_string(threadCount_) +
+                " Config " + cfg_.path);
+        while (running_)
+        {
+            // Handshake Secuencial Como El Firmware ( stratum.cpp ): Subscribe Id=1 Y ESPERAR Su Respuesta
+            // Antes De Autorizar. Primero El Nombre Original Largo ( Con BARRA ) En Cualquier Pool; Si El
+            // Subscribe No Entra, Un Unico Reintento Por Ciclo De Conexion ( Con TCP Nuevo ) Con
+            // NerdMinerV2/<Version>.
+            std::string buffer, line;
+            bool subOk = false;
+            bool tcpFailed = false;
+            const std::vector<std::string> uas = subscribeUserAgents();
+            for (size_t intento = 0; intento < uas.size() && running_; intento++)
+            {
+                const std::string &ua = uas[intento];
+                tcpFailed = false;
+                stats_.setStatus("Conectando A " + cfg_.pool + ":" +
+                                 std::to_string(cfg_.port) + " ...");
+                if (!connectSocket())
+                {
+                    tcpFailed = true;
+                    break; // Sin TCP No Es Fallo De Nombre, No Reintentar Aqui
+                }
+                stats_.connected = true;
+                stats_.authorized = false;
+                socketDead_ = false;
+                nextId_ = 4;
+                buffer.clear();
+                {
+                    std::lock_guard<std::mutex> lk(stats_.textMutex);
+                    stats_.poolInfo = cfg_.pool + ":" + std::to_string(cfg_.port);
+                }
+                {
+                    // Job De La Conexion Anterior, Fuera: No Se Mina Ni Se Envian Shares Con Una Plantilla
+                    // De Otra Sesion Y Otro Extranonce.
+                    std::lock_guard<std::mutex> lk(jobMutex_);
+                    job_.valid = false;
+                    job_.seq = ++jobSeq_;
+                }
+                logDiag("TCP Conectado A " + cfg_.pool + ":" +
+                        std::to_string(cfg_.port) +
+                        " Nombre Del Minero " + ua +
+                        (intento == 0 ? " (Intento 1: Mi Nombre Original)"
+                                      : " (Intento 2: Reintento Con El Otro Nombre)"));
+                std::string failReason;
+                subOk = trySubscribe(ua, buffer, failReason);
+                if (subOk)
+                {
+                    logDiag("Subscribe Aceptado Con Nombre " + ua);
+                    break;
+                }
+                closeSocket();
+                stats_.connected = false;
+                if (intento + 1 < uas.size() && running_)
+                    logDiag("Subscribe No Entro Con " + ua + " (" + failReason +
+                            "); Reintentando Una Vez Con " + uas[intento + 1]);
+            }
+            if (!subOk)
+            {
+                if (!running_)
+                    break;
+                if (tcpFailed)
+                {
+                    stats_.connected = false;
+                    stats_.setStatus("Sin Conexion Con La Pool. Reintentando En 10 S...");
+                    logDiag("Sin Conexion TCP Con " + cfg_.pool + ":" +
+                            std::to_string(cfg_.port));
+                    for (int i = 0; i < 100 && running_; i++)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                else
+                {
+                    logDiag("Subscribe Fallido, Reconectando En 5 S");
+                    stats_.setStatus("Pool No Acepta El Subscribe. Reintentando...");
+                    for (int i = 0; i < 50 && running_; i++)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                continue;
+            }
+            // tx_mining_auth Del Firmware: Mismo Orden De Campos, Id=2.
+            authorizeId_ = 2;
+            sendLine("{\"params\": [\"" + jsonEscape(userName()) + "\", \"" +
+                     jsonEscape(cfg_.password) +
+                     "\"], \"id\": 2, \"method\": \"mining.authorize\"}");
+            logDiag("-> mining.authorize id=2 user=" + maskedWallet() +
+                    (workerFallback_.load() ? " (Solo Wallet, Fallback)"
+                                            : "." + effectiveWorker()));
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            // Sugerencia Inicial Acorde A Los Hilos, No La Baja Del
+            // Firmware ( 0.00015 ): En La CYD Eso Es Un Share Cada Poco,
+            // Pero En Un PC De 8 Hilos Son Decenas De Shares Por Segundo
+            // Durante Los Primeros 20 s, Hasta Que Entra La Adaptativa, Y
+            // La Pool Rechazaba La Mitad De Esa Rafaga Inicial. Con
+            // Hilos x 0.004 ( 8 Hilos -> 0.032, 1 Hilo Tipo Atom -> 0.004 )
+            // Se Arranca Ya En La Zona Buena Y La Adaptativa Afina Luego
+            // Con El Hashrate Real. El Umbral De Envio Usa Esta Misma
+            // Dificultad Desde El Principio ( effectiveSubmitDifficulty ).
+            suggestedDiff_ = std::max(0.00015, threadCount_ * 0.004);
+            stats_.suggestedDifficulty = suggestedDiff_;
+            {
+                char buf[160];
+                snprintf(buf, sizeof buf,
+                         "{\"id\":3,\"method\":\"mining.suggest_difficulty\",\"params\":[%.10g]}",
+                         suggestedDiff_);
+                sendLine(buf);
+                logDiag("-> mining.suggest_difficulty id=3 params=[" +
+                        std::to_string(suggestedDiff_) + "] (Inicial, " +
+                        std::to_string(threadCount_) + " Hilos)");
+            }
+            if (cfg_.walletIsExample())
+                stats_.setStatus("Aviso: Wallet De Ejemplo. Cambiala En config.ini");
+            else
+                stats_.setStatus("Conectado. Esperando Trabajo De La Pool...");
+
+            auto lastTx = std::chrono::steady_clock::now();
+            auto connectedAt = lastTx;
+            auto lastSuggestCheck = lastTx;
+            while (running_)
+            {
+                // Dificultad Adaptativa: Tras 20 s Conectado Y Con El Hashrate Estable, Si La Sugerencia
+                // Acorde Al PC Difiere x1.5 O Mas De La Vigente, Se Manda La Nueva. Asi Un Atom ( 1 MH/s
+                // Mas O Menos ) Sugiere 0.0019 Y Un I5 ( 24 MH/s ) 0.045, Sin Inundar La Pool De Shares.
+                if (std::chrono::steady_clock::now() - lastSuggestCheck >
+                        std::chrono::seconds(10) &&
+                    std::chrono::steady_clock::now() - connectedAt >
+                        std::chrono::seconds(20) &&
+                    stats_.authorized.load() && stats_.hashrate.load() > 0)
+                {
+                    lastSuggestCheck = std::chrono::steady_clock::now();
+                    double want = computeSuggestedDifficulty();
+                    if (want >= suggestedDiff_ * 1.5 || want <= suggestedDiff_ / 1.5)
+                    {
+                        int id = nextId_++;
+                        char buf[160];
+                        snprintf(buf, sizeof buf,
+                                 "{\"id\":%d,\"method\":\"mining.suggest_difficulty\",\"params\":[%.10g]}",
+                                 id, want);
+                        if (sendLine(buf))
+                        {
+                            logDiag("-> mining.suggest_difficulty id=" +
+                                    std::to_string(id) + " Params=[" +
+                                    std::to_string(want) + "] para " +
+                                    formatHashrate(stats_.hashrate.load()) +
+                                    " (~1 Share Cada 8 S)");
+                            suggestedDiff_ = want;
+                            stats_.suggestedDifficulty = want;
+                            {
+                                std::lock_guard<std::mutex> lk(jobMutex_);
+                                if (job_.valid)
+                                {
+                                    job_.difficulty = effectiveSubmitDifficulty();
+                                    job_.seq = ++jobSeq_;
+                                }
+                            }
+                            lastTx = std::chrono::steady_clock::now();
+                        }
+                    }
+                }
+                if (!readLineTimeout(buffer, line, 5000))
+                {
+                    if (sock_ < 0 || socketDead_)
+                        break;
+                    // Keepalive Como El Firmware ( KEEPALIVE_TIME_ms=30000 ): suggest_difficulty Periodico
+                    // Con La Sugerencia Vigente.
+                    if (std::chrono::steady_clock::now() - lastTx >
+                        std::chrono::seconds(30))
+                    {
+                        int id = nextId_++;
+                        char buf[160];
+                        snprintf(buf, sizeof buf,
+                                 "{\"id\":%d,\"method\":\"mining.suggest_difficulty\",\"params\":[%.10g]}",
+                                 id, suggestedDiff_);
+                        if (!sendLine(buf))
+                            break;
+                        logDiag("-> Keepalive suggest_difficulty " +
+                                    std::to_string(suggestedDiff_),
+                                false);
+                        lastTx = std::chrono::steady_clock::now();
+                    }
+                    // Socket Muerto? readLineTimeout Devuelve False Tambien En Timeout, Asi Que Se
+                    // Distingue En La Siguiente Vuelta Probando Con Un Recv No Bloqueante: Si La Pool
+                    // Cerro, Select Marcara Legible Y Recv Dara 0, Y Se Sale Por El Camino De Linea.
+                    continue;
+                }
+                if (!line.empty())
+                    handleLine(line);
+                if (buffer.size() > 1024 * 1024)
+                    buffer.clear();
+            }
+            stats_.connected = false;
+            stats_.authorized = false;
+            closeSocket();
+            if (running_)
+            {
+                stats_.setStatus("Conexion Perdida. Reintentando En 5 S...");
+                logDiag("Conexion Perdida, Reintentando En 5 S");
+                for (int i = 0; i < 50 && running_; i++)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+    }
+
+    void StratumMiner::handleLine(const std::string &line)
+    {
+        // Primero Las Notificaciones De La Pool: Llevan "Method" Y Su Id Es Null. Buscar "\"Id\":1" Como
+        // Subcadena Confundia Las Respuestas A Shares Con Id 10-19 Con El Subscribe, Y Las De Id 20-29 Con
+        // El Authorize. Un Lio.
+        if (isMethod(line, "mining.set_difficulty"))
+        {
+            // Params [Dificultad], En El Orden De Campos Que Sea. La Dificultad Puede Venir Numerica O Como
+            // Cadena.
+            double d = 0;
+            JsonVal params;
+            if (parseParams(line, params) && params.type == JsonVal::Arr &&
+                !params.arr.empty())
+            {
+                if (params.arr[0].type == JsonVal::Num)
+                    d = params.arr[0].num;
+                else if (params.arr[0].type == JsonVal::Str)
+                    d = std::strtod(params.arr[0].str.c_str(), nullptr);
+            }
+            if (d > 0)
+            {
+                stats_.poolDifficulty = d;
+                logDiag("<- mining.set_difficulty " + std::to_string(d));
+                std::lock_guard<std::mutex> lk(jobMutex_);
+                job_.difficulty = effectiveSubmitDifficulty();
+                // Si El Notify Llego Antes Que La Dificultad, Los Hilos Rehacen El Umbral Ya, Sin Esperar
+                // Al Siguiente Job.
+                if (job_.valid)
+                    job_.seq = ++jobSeq_;
+            }
+            return;
+        }
+        if (isMethod(line, "mining.set_extranonce"))
+        {
+            JsonVal params;
+            if (!parseParams(line, params) || params.type != JsonVal::Arr ||
+                params.arr.empty() || params.arr[0].type != JsonVal::Str)
+            {
+                logDiag("<- mining.set_extranonce Descartado: Params No Es "
+                        "[\"extranonce1\", Tamano], Linea: " +
+                        line.substr(0, 200));
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lk(extranonceMutex_);
+                extranonce1Hex_ = params.arr[0].str;
+            }
+            if (params.arr.size() > 1)
+            {
+                long long sz = 0;
+                if (jsonValToInt(params.arr[1], sz) && sz >= 0 && sz <= 16)
+                    extranonce2Size_ = int(sz);
+            }
+            logDiag("<- mining.set_extranonce extranonce1=" + params.arr[0].str +
+                    " Extranonce2_Size=" + std::to_string(extranonce2Size_.load()));
+            std::lock_guard<std::mutex> lk(jobMutex_);
+            if (job_.valid)
+                job_.seq = ++jobSeq_; // Rehacer La Coinbase Con El Extranonce Nuevo
+            return;
+        }
+        if (isMethod(line, "mining.notify"))
+        {
+            // El Array Params Se Parsea De Verdad. Contar Cadenas Sueltas Hasta El Final De La Linea
+            // Fallaba Con Bitronics, Que Manda Params Primero Y "Id"/"Method" Despues: Esas Claves Se
+            // Colaban Como Cadenas Extra Y version/nbits/ntime ( 4 Bytes ) Acababan Contados Como Ramas
+            // Merkle. Resultado: Cada Notify DESCARTADO Y Hashrate 0.
+            NotifyJob nj;
+            std::string error;
+            if (!parseMiningNotify(line, nj, error))
+            {
+                logDiag("<- mining.notify Descartado: " + error);
+                return;
+            }
+            Job job;
+            job.jobId = nj.jobId;
+            auto prev = hexToBytes(nj.prevHashHex);
+            if (prev.size() != 32)
+            {
+                logDiag("<- mining.notify Descartado: Prevhash De " +
+                        std::to_string(prev.size()) + " bytes, job " + nj.jobId);
+                return;
+            }
+            // Stratum Manda El Prevhash Con Las Palabras De 4 Bytes Invertidas, Hay Que Darle La Vuelta.
+            for (int w = 0; w < 8; w++)
+                for (int b = 0; b < 4; b++)
+                    job.prevHash[w * 4 + b] = prev[w * 4 + (3 - b)];
+            job.coinbase1 = hexToBytes(nj.coinbase1Hex);
+            job.coinbase2 = hexToBytes(nj.coinbase2Hex);
+            for (const auto &branchHex : nj.merkleHex)
+            {
+                auto branch = hexToBytes(branchHex);
+                if (branch.size() != 32)
+                {
+                    logDiag("<- mining.notify Descartado: Rama Merkle De " +
+                            std::to_string(branch.size()) + " bytes");
+                    return;
+                }
+                std::array<uint8_t, 32> a{};
+                memcpy(a.data(), branch.data(), 32);
+                job.merkle.push_back(a);
+            }
+            job.version = hexToU32(nj.versionHex);
+            job.nbits = hexToU32(nj.nbitsHex);
+            job.ntime = hexToU32(nj.ntimeHex);
+            // Como El Firmware: currentPoolDifficulty Arranca En 0.00015. Pero
+            // El Umbral De Envio Es La Dificultad Efectiva ( Ver Arriba ): Si
+            // Le Sugerimos Mas A La Pool, No Se Envia Por Debajo De Eso.
+            job.difficulty = effectiveSubmitDifficulty();
+            job.valid = true;
+            {
+                std::lock_guard<std::mutex> lk(jobMutex_);
+                job.seq = ++jobSeq_;
+                stats_.templates++;
+                job_ = job;
+            }
+            {
+                std::lock_guard<std::mutex> lk(stats_.textMutex);
+                stats_.jobId = job.jobId;
+            }
+            {
+                static auto lastNotifyConsole = std::chrono::steady_clock::now() -
+                                                std::chrono::seconds(60);
+                bool toConsole = std::chrono::steady_clock::now() - lastNotifyConsole >
+                                 std::chrono::seconds(10);
+                if (toConsole)
+                    lastNotifyConsole = std::chrono::steady_clock::now();
+                logDiag("<- mining.notify Job " + job.jobId + " Plantilla " +
+                            std::to_string(stats_.templates.load()) + " Merkle " +
+                            std::to_string(job.merkle.size()) + " Dificultad " +
+                            std::to_string(job.difficulty) + " Hashrate " +
+                            formatHashrate(stats_.hashrate.load()),
+                        toConsole);
+            }
+            return;
+        }
+        // Cualquier Otra Notificacion ( mining.ping, client.get_version, client.show_message,
+        // mining.set_version_mask... ) No Es La Respuesta Al Subscribe Ni A Nada Nuestro. Antes, Buscar El
+        // Primer Numero Tras "Id" Podia Convertir Su Id Null Mas Un Numero De Params En Una Falsa
+        // Respuesta. Durante La Espera Del Subscribe Se Deja Constancia En El Log.
+        {
+            JsonVal top;
+            if (parseTopJson(line, top))
+            {
+                const JsonVal *method = top.find("method");
+                if (method && method->type == JsonVal::Str &&
+                    !method->str.empty())
+                {
+                    if (awaitingSubscribe_)
+                        logDiag("<- Notificacion " + method->str +
+                                " Durante La Espera Del Subscribe (Se Sigue "
+                                "Esperando La Respuesta id=1), Linea: " +
+                                line.substr(0, 200));
+                    return;
+                }
+            }
+        }
+        // Respuestas A Peticiones Nuestras: Id Exacto ( Numerico O Cadena Numerica ) Y Sin "Method".
+        int id = 0;
+        std::string idError;
+        if (!parseStratumResponseId(line, id, idError))
+        {
+            if (awaitingSubscribe_)
+                logDiag("<- Linea Descartada Esperando El Subscribe: " +
+                        idError + ", linea: " + line.substr(0, 300));
+            return;
+        }
+        if (id == 1)
+        {
+            // Respuesta Al Subscribe. La Cruda Se Guarda ( Truncada A 500, No Lleva Wallet Ni Secretos )
+            // Para Que El Log Diga Exactamente Que Mando La Pool, Y El Motivo Concreto Si Se Descarta.
+            // Parseo JSON De Verdad, Orden De Campos Libre.
+            logDiag("<- Subscribe Respuesta Cruda: " + line.substr(0, 500) +
+                    (line.size() > 500 ? "...[Truncada]" : ""));
+            SubscribeResult sub;
+            std::string error;
+            if (!parseSubscribeResponse(line, sub, error))
+            {
+                subscribeRejected_ = true;
+                subscribeError_ = error;
+                logDiag("<- Subscribe Descartado/Rechazado: " + error +
+                        " (UA=" + currentUa_ + ")");
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lk(extranonceMutex_);
+                extranonce1Hex_ = sub.extranonce1Hex;
+            }
+            extranonce2Size_ = sub.extranonce2Size;
+            subscribeDone_ = true;
+            {
+                // Si El Notify Llego ANTES Que Esta Respuesta, El Job Se Construyo Sin Extranonce1: Se
+                // Rehace Ya, Sin Esperar Al Siguiente Template, Que Los Shares Saldrian Invalidos.
+                std::lock_guard<std::mutex> lk(jobMutex_);
+                if (job_.valid)
+                    job_.seq = ++jobSeq_;
+            }
+            logDiag("<- Subscribe OK Extranonce1=" +
+                    (sub.extranonce1Hex.empty() ? std::string("(Vacio)")
+                                                : sub.extranonce1Hex) +
+                    " Extranonce2_Size=" + std::to_string(sub.extranonce2Size) +
+                    " UA=" + currentUa_);
+            return;
+        }
+        if (awaitingSubscribe_)
+        {
+            logDiag("<- Respuesta id=" + std::to_string(id) +
+                    " Durante La Espera Del Subscribe (No Es El id=1), Linea: " +
+                    line.substr(0, 200));
+            return;
+        }
+        if (id == authorizeId_)
+        {
+            bool ok = responseResultIsTrue(line);
+            if (ok)
+            {
+                stats_.authorized = true;
+                logDiag("<- Authorize Aceptado Como " +
+                        (workerFallback_.load()
+                             ? maskedWallet() + " (Solo Wallet)"
+                             : maskedWallet() + "." + effectiveWorker()));
+                if (!cfg_.walletIsExample())
+                    stats_.setStatus("Autorizado. Minando A Lo Que De El PC.");
+            }
+            else if (!workerFallback_.load())
+            {
+                // La Pool No Acepta wallet.worker: Se Reintenta Solo Con La Wallet, Como El Firmware, Y Se
+                // Recuerda Para Esta Sesion ( El Submit Tambien Ira Solo Con Wallet ).
+                workerFallback_ = true;
+                {
+                    std::lock_guard<std::mutex> lk(stats_.textMutex);
+                    stats_.workerName = "(solo wallet)";
+                }
+                logDiag("<- Authorize Con Worker " + effectiveWorker() +
+                        " Rechazado, Reintento Solo Con La Wallet. Respuesta: " +
+                        line.substr(0, 200));
+                authorizeId_ = nextId_++;
+                sendLine("{\"params\": [\"" + jsonEscape(cfg_.wallet) + "\", \"" +
+                         jsonEscape(cfg_.password) + "\"], \"id\": " +
+                         std::to_string(authorizeId_) +
+                         ", \"method\": \"mining.authorize\"}");
+                logDiag("-> mining.authorize id=" + std::to_string(authorizeId_) +
+                        " User=" + maskedWallet() + " (Fallback Sin Worker)");
+            }
+            else
+            {
+                stats_.authorized = false;
+                logDiag("<- Authorize Rechazado Tambien Solo Con Wallet, Respuesta Pool: " +
+                        line.substr(0, 200));
+                stats_.setStatus("Pool Rechazo La Autorizacion ( Wallet? ). Revisa config.ini");
+            }
+            return;
+        }
+        if (id == 3)
+            return; // Respuesta Al suggest_difficulty: Nada Que Hacer
+        // Respuestas A Shares: {"Id":N,"Result":true/false,...}
+        {
+            std::lock_guard<std::mutex> lk(pendingMutex_);
+            auto it = std::find_if(pendingShareIds_.begin(), pendingShareIds_.end(),
+                                   [&](const std::pair<int, bool> &pr)
+                                   { return pr.first == id; });
+            if (it != pendingShareIds_.end())
+            {
+                bool is32bit = it->second;
+                pendingShareIds_.erase(it);
+                // A La Consola, Como Mucho 1 Evento De Share Cada 2 s ( Con La Dificultad Baja Inicial
+                // Pueden Ser Unos 16/s ). El Fichero De Diagnostico Los Guarda Todos, Y Los 32-Bit Siempre
+                // Se Cuentan.
+                static auto lastShareConsole = std::chrono::steady_clock::now() -
+                                               std::chrono::seconds(60);
+                bool shareToConsole =
+                    std::chrono::steady_clock::now() - lastShareConsole >
+                    std::chrono::seconds(2);
+                if (shareToConsole)
+                    lastShareConsole = std::chrono::steady_clock::now();
+                if (responseResultIsTrue(line))
+                {
+                    stats_.sharesAccepted++;
+                    if (is32bit)
+                        stats_.shares32bit++; // completedShares, Como El Firmware
+                    stats_.lastShareEpoch = nowEpoch();
+                    logDiag("<- Share Aceptado id=" + std::to_string(id) +
+                                " Aceptados=" + std::to_string(stats_.sharesAccepted.load()) +
+                                " Enviados=" + std::to_string(stats_.sharesSent.load()) +
+                                (is32bit ? " Es 32-Bit, 32-Bit Shares=" +
+                                               std::to_string(stats_.shares32bit.load())
+                                         : " 32-Bit Shares=" +
+                                               std::to_string(stats_.shares32bit.load())),
+                            shareToConsole || is32bit);
+                }
+                else
+                {
+                    stats_.sharesRejected++;
+                    // El Motivo Que Devuelve La Pool, Entero En El Log: Sin El
+                    // No Hay Forma De Saber Si Es Dificultad Baja, Job Viejo,
+                    // Duplicado O Que. Y Si Es Dificultad Baja, Se Aprende:
+                    // El Suelo De Envio Se Dobla Para No Seguir Mandando
+                    // Shares Que La Pool Va A Tirar.
+                    std::string low = line;
+                    for (char &ch : low)
+                        ch = char(std::tolower((unsigned char)ch));
+                    bool lowDiff = low.find("low") != std::string::npos ||
+                                   low.find("difficulty") != std::string::npos ||
+                                   low.find("dificultad") != std::string::npos;
+                    logDiag("<- Share Rechazado id=" + std::to_string(id) +
+                                " Rechazados=" + std::to_string(stats_.sharesRejected.load()) +
+                                " Motivo Pool: " + line.substr(0, 300),
+                            shareToConsole);
+                    if (lowDiff)
+                    {
+                        double floorNow = std::min(
+                            std::max(effectiveSubmitDifficulty() * 2.0,
+                                     submitDiffFloor_.load() * 2.0),
+                            1024.0);
+                        submitDiffFloor_ = floorNow;
+                        std::lock_guard<std::mutex> lk2(jobMutex_);
+                        if (job_.valid)
+                        {
+                            job_.difficulty = effectiveSubmitDifficulty();
+                            job_.seq = ++jobSeq_;
+                        }
+                        logDiag("Pool Rechaza Por Dificultad Baja: Suelo De Envio "
+                                "Subido A " +
+                                std::to_string(floorNow) +
+                                " (Pool " + std::to_string(stats_.poolDifficulty.load()) +
+                                ", Sugerida " +
+                                std::to_string(stats_.suggestedDifficulty.load()) + ")");
+                    }
+                }
+            }
+        }
+    }
+
+    void StratumMiner::submitShare(const Job &job, uint32_t extranonce2, uint32_t ntime,
+                                   uint32_t nonce, double shareDiff, bool is32bit)
+    {
+        // Sin Respuesta Al Subscribe Aun No Hay Extranonce1: Un Notify Que Llego Antes Se Mina Ya, Pero Sus
+        // Shares Saldrian Invalidos. Se Descartan En Silencio ( No Cuentan Como Enviados ) Hasta Que Entre
+        // El Subscribe.
+        if (!subscribeDone_.load())
+            return;
+        // Job Ya Sustituido Por Otro Notify ( clean_jobs ): Ese Share La Pool
+        // Lo Tiraria Como Viejo. No Se Envia Ni Cuenta Como Enviado.
+        {
+            std::lock_guard<std::mutex> lk(jobMutex_);
+            if (job_.valid && job_.jobId != job.jobId)
+                return;
+        }
+        // Ni Duplicados: Mismo Job, Extranonce2 Y Nonce Solo Sale Una Vez.
+        {
+            std::string clave = job.jobId + "/" + std::to_string(extranonce2) +
+                                "/" + std::to_string(nonce);
+            std::lock_guard<std::mutex> lk(sentSharesMutex_);
+            if (!sentShares_.insert(clave).second)
+                return;
+            if (sentShares_.size() > 200000)
+                sentShares_.clear();
+        }
+        // Ultima Red: Si La Dificultad Efectiva Subio Despues De Minar Este
+        // Share ( Sugerencia Nueva O Suelo Aprendido ), No Se Manda A Morir.
+        if (shareDiff < effectiveSubmitDifficulty())
+            return;
+        const int en2Size = extranonce2Size_.load();
+        const std::string user = userName(); // wallet.worker O Solo Wallet, Segun La Pool
+        uint8_t en2[16] = {0};
+        for (int i = 0; i < en2Size && i < 16; i++)
+            en2[i] = uint8_t(extranonce2 >> (8 * (en2Size - 1 - i)));
+        uint8_t nt[4] = {uint8_t(ntime >> 24), uint8_t(ntime >> 16),
+                         uint8_t(ntime >> 8), uint8_t(ntime)};
+        uint8_t nn[4] = {uint8_t(nonce >> 24), uint8_t(nonce >> 16),
+                         uint8_t(nonce >> 8), uint8_t(nonce)};
+        int id = nextId_++;
+        {
+            std::lock_guard<std::mutex> lk(pendingMutex_);
+            pendingShareIds_.push_back({id, is32bit});
+            if (pendingShareIds_.size() > 1000)
+                pendingShareIds_.erase(pendingShareIds_.begin());
+        }
+        stats_.sharesSent++;
+        {
+            static std::atomic<int64_t> lastSubmitConsole{0};
+            int64_t now = nowEpoch();
+            int64_t prev = lastSubmitConsole.load();
+            bool toConsole = now - prev >= 2 &&
+                             lastSubmitConsole.compare_exchange_strong(prev, now);
+            logDiag("-> mining.submit id=" + std::to_string(id) + " Job " + job.jobId +
+                        " Dificultad Share " + std::to_string(shareDiff) +
+                        " Enviados=" + std::to_string(stats_.sharesSent.load()) +
+                        (is32bit ? " (candidato 32-bit)" : ""),
+                    toConsole);
+        }
+        double prevBest = stats_.bestDifficulty.load();
+        while (shareDiff > prevBest &&
+               !stats_.bestDifficulty.compare_exchange_weak(prevBest, shareDiff))
+        {
+        }
+        sendLine("{\"id\":" + std::to_string(id) +
+                 ",\"method\":\"mining.submit\",\"params\":[\"" + jsonEscape(user) +
+                 "\",\"" + jsonEscape(job.jobId) + "\",\"" +
+                 bytesToHex(en2, size_t(en2Size)) + "\",\"" +
+                 bytesToHex(nt, 4) + "\",\"" + bytesToHex(nn, 4) + "\"]}");
+    }
+
+    void StratumMiner::workerLoop(int index)
+    {
+        uint64_t seenSeq = 0;
+        Job job;
+        uint32_t extranonce2 = 0;
+        MinerJobCore core{};
+        uint64_t threshold = ~0ULL;
+        bool haveWork = false;
+
+        auto rebuild = [&]()
+        {
+            // Coinbase = Coinbase1 + Extranonce1 + Extranonce2 + Coinbase2
+            std::string en1Hex;
+            {
+                std::lock_guard<std::mutex> lk(extranonceMutex_);
+                en1Hex = extranonce1Hex_;
+            }
+            const int en2Size = extranonce2Size_.load();
+            auto en1 = hexToBytes(en1Hex);
+            std::vector<uint8_t> coinbase;
+            coinbase.insert(coinbase.end(), job.coinbase1.begin(), job.coinbase1.end());
+            coinbase.insert(coinbase.end(), en1.begin(), en1.end());
+            for (int i = 0; i < en2Size; i++)
+                coinbase.push_back(uint8_t(extranonce2 >> (8 * (en2Size - 1 - i))));
+            coinbase.insert(coinbase.end(), job.coinbase2.begin(), job.coinbase2.end());
+            uint8_t root[32];
+            sha256d(coinbase.data(), coinbase.size(), root);
+            for (auto &branch : job.merkle)
+            {
+                uint8_t buf[64];
+                memcpy(buf, root, 32);
+                memcpy(buf + 32, branch.data(), 32);
+                sha256d(buf, 64, root);
+            }
+            uint8_t header[80] = {0};
+            auto putLE = [&](int off, uint32_t v)
+            {
+                header[off] = uint8_t(v);
+                header[off + 1] = uint8_t(v >> 8);
+                header[off + 2] = uint8_t(v >> 16);
+                header[off + 3] = uint8_t(v >> 24);
+            };
+            putLE(0, job.version);
+            memcpy(header + 4, job.prevHash, 32);
+            memcpy(header + 36, root, 32);
+            putLE(68, job.ntime);
+            putLE(72, job.nbits);
+            core = prepareHeader(header);
+            threshold = difficultyThreshold(job.difficulty);
+            haveWork = true;
+        };
+
+        uint32_t nonce = uint32_t(index);
+        while (running_)
+        {
+            uint64_t seq = jobSeq_.load();
+            if (seq != seenSeq || !haveWork)
+            {
+                {
+                    std::lock_guard<std::mutex> lk(jobMutex_);
+                    job = job_;
+                }
+                seenSeq = seq;
+                if (!job.valid)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    continue;
+                }
+                extranonce2 = extranonce2Counter_.fetch_add(1);
+                nonce = uint32_t(index);
+                rebuild();
+            }
+            // Bloque De Trabajo: 65536 Nonces Antes De Mirar Si Hay Job Nuevo. Cada Hilo Prueba Los Nonces
+            // Index, Index+Hilos, Index+2*Hilos... Y El Motor ( SHA-NI, AVX2 x8, SSE2 x4 O Escalar ) Los
+            // Procesa Por Lotes De 64 Sin Duplicar Ninguno Entre Hilos.
+            const int kBatch = 65536;
+            const int kChunk = 64;
+            uint32_t nonces[kChunk];
+            uint8_t hashes[kChunk][32];
+            for (int done = 0; done < kBatch && running_; done += kChunk)
+            {
+                if (uint64_t(nonce) + uint64_t(kChunk) * uint32_t(threadCount_) >
+                    0xFFFFFFFFull)
+                { // Vuelta Completa: Extranonce2 Nuevo
+                    extranonce2 = extranonce2Counter_.fetch_add(1);
+                    nonce = uint32_t(index);
+                    rebuild();
+                }
+                for (int i = 0; i < kChunk; i++)
+                    nonces[i] = nonce + uint32_t(i * threadCount_);
+                hashHeaderNonces(engine_, core, nonces, kChunk, hashes);
+                for (int i = 0; i < kChunk; i++)
+                {
+                    uint64_t top = hashTop64(hashes[i]);
+                    if (top < threshold ||
+                        (top == threshold &&
+                         hashMeetsDifficulty(hashes[i], job.difficulty)))
+                    {
+                        double diff = double(hashDifficulty(hashes[i]));
+                        // Is32bit Del Firmware ( mining.cpp:741 ): Hash[29]==0 Y Hash[28]==0. Mismo Orden
+                        // De Bytes Aqui: Hash[31] Es El Mas Significativo ( Ver hashTop64 En Sha256.hpp ) Y
+                        // Hash[0] El Menos, Igual Que Res->Hash Del Firmware. Solo Suma A Shares32bit Si La
+                        // Pool Lo Acepta ( handleLine ), Como El Shares++ Del Firmware.
+                        submitShare(job, extranonce2, job.ntime, nonces[i], diff,
+                                    hashes[i][29] == 0 && hashes[i][28] == 0);
+                    }
+                }
+                nonce += uint32_t(kChunk * threadCount_);
+            }
+            stats_.totalHashes.fetch_add(kBatch, std::memory_order_relaxed);
+        }
+    }
+
+    void StratumMiner::statsLoop()
+    {
+        // La Base Arranca En El Contador De AHORA, No En Cero. Si Este Hilo
+        // Renace Con El Minero Ya Caliente ( Reinicio Desde La Web, Que Ya No
+        // Existe, O Lo Que Sea ), Dividir Todo Lo Acumulado Entre 1 Segundo
+        // Daba Un MAX Falso De Cientos De MH/s Que Se Quedaba Guardado.
+        uint64_t lastHashes = stats_.totalHashes.load();
+        auto lastTime = std::chrono::steady_clock::now();
+        // Ventana De 10 s Para El MAX/MIN: Un Pico De 1 s No Es Hashrate, Es
+        // Ruido De Medida. Y Solo Se Apunta Tras 10 s Seguidos Minando, Que
+        // El Arranque ( Hilos Entrando, Pool Conectando ) No Es Ni MAX Ni MIN.
+        std::deque<std::pair<std::chrono::steady_clock::time_point, uint64_t>>
+            ventana;
+        int segundosMinando = 0;
+        while (running_)
+        {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            auto now = std::chrono::steady_clock::now();
+            double secs = std::chrono::duration<double>(now - lastTime).count();
+            uint64_t hashes = stats_.totalHashes.load();
+            // Dt Raro ( Suspension Del PC, Hilo Parado ) O Contador Que Va
+            // Para Atras: Esa Muestra No Vale, Se Pone La Base Aqui Y A Otra.
+            if (secs < 0.5 || secs > 2.5 || hashes < lastHashes)
+            {
+                lastHashes = hashes;
+                lastTime = now;
+                ventana.clear();
+                segundosMinando = 0;
+                continue;
+            }
+            double rate = double(hashes - lastHashes) / secs;
+            double prev = stats_.hashrate.load();
+            stats_.hashrate = prev == 0 ? rate : prev * 0.6 + rate * 0.4;
+            if (rate > 0)
+            {
+                segundosMinando++;
+                ventana.emplace_back(now, hashes);
+                while (ventana.size() > 1 &&
+                       std::chrono::duration<double>(now - ventana.front().first)
+                               .count() > 10.0)
+                    ventana.pop_front();
+                double span = std::chrono::duration<double>(
+                                  now - ventana.front().first)
+                                  .count();
+                if (segundosMinando >= 10 && span >= 5.0)
+                {
+                    double ventanaRate =
+                        double(hashes - ventana.front().second) / span;
+                    // Salto Imposible Contra Lo Que Venia Haciendo: No Se
+                    // Apunta. El PC No Triplica Ni Cae A Un Tercio De Golpe;
+                    // Si El Cambio Es De Verdad, La Media Lo Sigue En Segundos
+                    // Y Entonces Ya Se Apunta.
+                    if (ventanaRate > 0 && prev > 0 &&
+                        ventanaRate <= prev * 3.0 &&
+                        ventanaRate >= prev / 3.0)
+                    {
+                        if (ventanaRate > stats_.hashrateMax.load())
+                            stats_.hashrateMax = ventanaRate;
+                        if (stats_.hashrateMin.load() == 0 ||
+                            ventanaRate < stats_.hashrateMin.load())
+                            stats_.hashrateMin = ventanaRate;
+                    }
+                }
+            }
+            else
+            {
+                segundosMinando = 0;
+                ventana.clear();
+            }
+            {
+                std::lock_guard<std::mutex> lk(stats_.historyMutex);
+                stats_.hashrateHistory.push_back(stats_.hashrate.load());
+                if (stats_.hashrateHistory.size() > 1800)
+                    stats_.hashrateHistory.erase(stats_.hashrateHistory.begin());
+            }
+            lastHashes = hashes;
+            lastTime = now;
+        }
+    }
+
+} // Fin De Namespace M8ax
