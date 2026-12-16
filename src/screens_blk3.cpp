@@ -1,17 +1,14 @@
-// M8AX - Pantallas 30 A 39, Las De Mi Firmware ( Esp23_2432s028r.cpp )
-//   30 FlappyHash  31 Doom      32 Life     33 Fractales  34 Fractal 3D
-//   35 Atractores  36 Galaxias  37 Lluvia   38 Acuario    39 Demoscene
-// Los Motores Van Tal Cual Los Tenia En La CYD: Constantes, Paletas,
-// Formulas, Textos Y Velocidades, Sin Tocar. Debajo Hay Una Capa Fina
-// Que Traduce Lo Que Piden A TFT_eSPI ( fillRect, drawString,
-// pushColors... ) A c.gfx, Con Los Colores RGB565 Por C565().
-// Lo Unico Que Cambia Es El Envoltorio. En La CYD Cada Pantalla Se
-// Quedaba En Su Bucle De 5 s; Aqui Se Avanza Un Paso Por Frame Con
-// c.timeSec Y Entered(C) Hace De hasChangedScreen. Tactil, Serial Y
-// LEDs Fisicos En PC No Hay, Y printPoolData() Es Scr::bottomBar(C).
-// Ojo Con Fractales Y Atractores: Misma Formula, Pero A Ritmo Medido
-// Y Guardando El Cuadro Ya Hecho ( Mirar Cada Envoltorio ). Si No, La
-// Ventana Se Queda Pensando Y No Hay Quien La Mueva.
+// M8AX - Pantallas 30 A 39, Como En Mi Firmware ( Esp23_2432s028r.cpp )
+// 30 FlappyHash, 31 Doom, 32 Life, 33 Fractales, 34 Fractal 3D,
+// 35 Atractores, 36 Galaxias, 37 Lluvia, 38 Acuario, 39 Demoscene.
+// Los Motores Van Como En La CYD: Constantes, Paletas, Formulas Y
+// Velocidades. Debajo Hay Una Capa Que Pasa Lo Que Piden A TFT_eSPI
+// ( fillRect, drawString, pushColors... ) A c.gfx, Colores RGB565 Con
+// C565(). En La CYD Cada Pantalla Iba En Su Bucle De 5 s; Aqui Un Paso
+// Por Frame Con c.timeSec Y Entered(C) Hace De hasChangedScreen.
+// printPoolData() Es Scr::bottomBar(C).
+// Ojo Con Fractales Y Atractores: Misma Formula, Pero A Ritmo Medido Y
+// Guardando El Cuadro Hecho. Si No, La Ventana Se Queda Pensando.
 #include "screens_common.hpp"
 #include "leds.hpp"
 #include <algorithm>
@@ -31,13 +28,11 @@ namespace m8ax
     ScreenContext *G = nullptr;
     bool g_suppress = false; // Mueve El Estado Pero No Pinta, Que Luego Se Repinta Entero
 
-    // M8AX - Lo Que Los Motores Piden De Arduino/ESP32, Hecho En PC
     unsigned long millis() { return (unsigned long)(G ? G->timeSec * 1000.0 : 0.0); }
-    // Micros() De Mentira. Solo Lo Usa atrTrabajar(), Que Se Da 8000 Us
-    // Por Vuelta. En El ESP32 Un Lote De 256 Puntos Tarda ~0,5 ms, Asi Que
-    // Aqui Cada Llamada Suma 512 Us Y atrTrabajar(8000) Hace ~15 Lotes
-    // ( Unos 3840 Puntos ) Por Vuelta. Mismo Ritmo Que En La CYD, Y Da
-    // Igual Lo Rapido Que Sea El PC.
+    // Micros() Falso. Solo Lo Usa atrTrabajar(), Que Se Da 8000 Us Por Vuelta.
+    // En El ESP32 Un Lote De 256 Puntos Tarda ~0,5 ms, Asi Que Cada Llamada
+    // Suma 512 Us Y Salen ~15 Lotes ( ~3840 Puntos ) Por Vuelta. Mismo Ritmo
+    // Que En La CYD, Da Igual Lo Rapido Que Sea El PC.
     uint32_t micros()
     {
       static uint32_t v = 0;
@@ -55,13 +50,11 @@ namespace m8ax
     template <typename T>
     T constrain(T v, T a, T b) { return v < a ? a : (v > b ? b : v); }
 
-    // Colores Y Datum De TFT_eSPI, Como En Mi Firmware
     constexpr uint16_t TFT_BLACK = 0x0000, TFT_WHITE = 0xFFFF, TFT_YELLOW = 0xFFE0,
                        TFT_CYAN = 0x07FF, TFT_GREEN = 0x07E0, TFT_MAGENTA = 0xF81F,
                        TFT_ORANGE = 0xFDA0, TFT_RED = 0xF800;
     constexpr int TL_DATUM = 0, TC_DATUM = 1, TR_DATUM = 2, ML_DATUM = 3,
                   MC_DATUM = 4, MR_DATUM = 5, BL_DATUM = 6, BC_DATUM = 7, BR_DATUM = 8;
-    // LEDs: Donde Antes Iban Los De Verdad, Ahora Van Los Virtuales ( leds.hpp )
     constexpr int LED_PIN = 0, LED_PIN_G = 1, LED_PIN_B = 2, LOW = 0, HIGH = 1;
     void digitalWrite(int pin, int level) { gameLedWrite(pin, level); }
     void pongLeds(bool on) { gameLedSet(on, on, on); }
@@ -82,9 +75,9 @@ namespace m8ax
       return d < 0x80000000UL || (uint32_t)(limiteMs - ahoraMs) > 600000UL;
     }
 
-    // M8AX - TFT_eSPI De Pega -> c.gfx ( Solo Lo Que Usan Estos Motores )
-    // Fuente 1: Size 1 = 8 px Y Size 2 = 16 px. El Padding Tapa El Fondo
-    // Hasta Ese Ancho Segun El Datum, Igual Que Hacia TFT_eSPI.
+    // M8AX - TFT_eSPI Sobre c.gfx ( Solo Lo Que Usan Estos Motores )
+    // Fuente 1: Size 1 = 8 px, Size 2 = 16 px. El Padding Tapa El Fondo Hasta
+    // Ese Ancho Segun El Datum, Como TFT_eSPI.
     struct TftShim
     {
       uint16_t fg = TFT_WHITE, bg = TFT_BLACK;
@@ -172,16 +165,12 @@ namespace m8ax
     };
     TftShim tft;
 
-    // pongDrawHud() De Mi Firmware, L8043: Hora Arriba A La Izquierda Y
-    // Hashrate A La Derecha, Size 2 En Y=9. Solo Cambia La Unidad: Si El
-    // PC Pasa De 999.99 KH/s Sale La Que Toque ( MH/s... ), Como hashOrig(),
-    // Que Si No No Cabe.
-    // En La 30-39 No Hay KH/s Impreso En Ningun Fondo, Todo Es Texto. Por
-    // Eso Antes De Escribir Se Tapa El Hueco Con Negro De Verdad:
-    // drawString Con Bg+Padding Rellena x=166..316, Y=9..25 Aqui, Y
-    // x=166..316, Y=153..169 En lifeDrawHud/nbdDrawHud/demHud ( Doom:
-    // x=166..316, Y=158..166, Tam 1 ). Asi No Asoma El KH/s Viejo Debajo
-    // Del MH/s Nuevo.
+    // pongDrawHud() De Mi Firmware, L8043: Hora A La Izquierda Y Hashrate A
+    // La Derecha, Size 2 En Y=9. Si Pasa De 999.99 KH/s Sale La Unidad Que
+    // Toque ( MH/s... ), Como hashOrig(). En La 30-39 No Hay KH/s Impreso,
+    // Todo Es Texto: Antes De Escribir Tapo El Hueco Con Negro
+    // ( x=166..316, Y=9..25; En lifeDrawHud/nbdDrawHud/demHud Y=153..169;
+    // Doom Y=158..166, Tam 1 ). Si No, Asoma El KH/s Viejo Bajo El MH/s.
     static void pongDrawHud(const char *hash, const char *hora)
     {
       tft.setFreeFont(NULL);
@@ -207,7 +196,6 @@ namespace m8ax
       snprintf(b, sizeof(b), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
       return b;
     }
-    // El "%s KH/s" De Siempre, Y Si Pasa De 999.99, La Unidad Que Toque
     std::string hashDer(ScreenContext &c) { return scr::hashOrig(c) + " " + scr::hashUnit(c); }
     void stripBlack(int y, int h) { G->gfx.fillRect(0, y, 320, h, c565(0x0000)); }
     // Vuelca Un Cuadro RGB565 Ya Guardado ( Escala Entera ), Por Tramos Del Mismo Color
@@ -369,11 +357,10 @@ namespace m8ax
         L[x] = c;
     }
 
-    // El Pajaro Lleva El Hashrate Encima, Que Para Eso Es Suyo. En La CYD
-    // Era El Entero De KH/s ( De 1 A 4 Cifras ); En PC Quiero El Numero De
-    // Verdad, El Que Se Lee Arriba, Pero SIN Unidad: "24.04" Si Va A
-    // 24.04 MH/s, "999.99" Si Va En KH/s. Es Scr::hashOrig(C), Sin Tope De
-    // 9999. Hasta 6 Glifos Contando El Punto Decimal ( Codigo 10 En Dg[] ).
+    // El Pajaro Lleva El Hashrate Encima. En La CYD Era El Entero De KH/s;
+    // En PC Pongo El Numero De Arriba, Sin Unidad: "24.04" En MH/s,
+    // "999.99" En KH/s. Es Scr::hashOrig(C). Hasta 6 Glifos Con El Punto
+    // ( Codigo 10 En Dg[] ).
     static void fhPonHash(const char *s)
     {
       FhMem &m = *fhM;
@@ -393,9 +380,9 @@ namespace m8ax
       m.nd = (uint8_t)n;
     }
 
-    // Ancho Del Pajaro: Margen 4 + Glifos ( Cifra: Celda De 8, 6 De Dibujo
-    // Y 2 De Hueco; Punto: Celda De 4 ) - Hueco Final + Margen 4. Con 4
-    // Cifras Da 38, Como En La CYD; Con "24.04" Da 42 Y Con "999.99", 50.
+    // Ancho Del Pajaro: Margen 4 + Glifos ( Cifra: Celda 8; Punto: Celda 4 )
+    // - Hueco Final + Margen 4. Con 4 Cifras Da 38, Como En La CYD; Con
+    // "24.04" Da 42 Y Con "999.99", 50.
     static inline int fhAncho()
     {
       int w = 6;
@@ -4016,9 +4003,9 @@ namespace m8ax
     // <<< DEMOSCENE MOTOR
 
     // ================= En PC: Un Paso Por Frame =================
-    // Ent = Acabamos De Entrar En La Pantalla, El hasChangedScreen De Mi
-    // Firmware. Los Motores Que Soltaban Su Memoria Al Salir Arrancan De
-    // Cero; El Acuario Y El Record Del FlappyHash Se Quedan, Como Alli.
+    // Ent = Acabamos De Entrar, El hasChangedScreen De Mi Firmware. Los
+    // Motores Que Soltaban Su Memoria Arrancan De Cero; El Acuario Y El
+    // Record Del FlappyHash Se Quedan.
 
     // ---- 30 FlappyHash: Un Frame Cada FH_FRAME_MS ( 30 ms ), Pajaro = Hashrate ----
     void scr30(ScreenContext &c, bool ent, double dt, uint32_t now)
@@ -4167,11 +4154,9 @@ namespace m8ax
       }
       if (lf.needSeed || acc >= LIFE_STEP_MS)
         acc = 0;
-      // En Mi Firmware Life Solo Destella Al Sembrar Vida Nueva, Y Eso
-      // Puede Tardar Casi Un Minuto: Parecia Que Los LEDs No Hacian
-      // Nada. Anadido Por Mi: Latido Verde Corto Cada
-      // Segundo Mientras Las Generaciones Avanzan. El Destello Blanco
-      // De Siembra Se Queda Como Estaba.
+      // En Mi Firmware Life Solo Destella Al Sembrar Vida Nueva Y Eso Puede
+      // Tardar Casi Un Minuto. Anado Un Latido Verde Corto Cada Segundo
+      // Mientras Avanza. El Destello Blanco De Siembra Se Queda.
       {
         static uint32_t ledUlt = 0;
         if (!lf.needSeed && now - ledUlt >= 1000)
@@ -4324,11 +4309,10 @@ namespace m8ax
       }
       if (acc >= 1.0)
         acc = 0;
-      { // Latido Mientras Dibuja: En Mi Firmware Solo Destellaba Al
-        // Cambiar De Atractor ( Cada 24 s ) Y Parecia Que Los LEDs No
-        // Hacian Nada, Sobre Todo En Svensson Y De Jong. Un Destello
-        // Corto Cada 400 ms, De Un Color Por Tipo De Atractor, Y El
-        // Blanco De Atractor Nuevo Sigue Como Estaba.
+      { // Latido Mientras Dibuja: En Mi Firmware Solo Destellaba Al Cambiar De
+        // Atractor ( Cada 24 s ) Y Parecia Que Los LEDs No Hacian Nada. Destello
+        // Corto Cada 400 ms, Un Color Por Tipo De Atractor. El Blanco De
+        // Atractor Nuevo Se Queda.
         static uint32_t ledSigue = 0;
         if (now >= ledSigue)
         {

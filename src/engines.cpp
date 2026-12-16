@@ -1,8 +1,5 @@
-// M8AX - Motores SHA-256 x86 Con Intrinsecos. Ojo: Esto NO Es Asm Inline Escrito A Mano, Son
-// Intrinsecos Del Compilador Que Generan Exactamente Las Mismas Instrucciones Maquina (
-// SHA256RNDS2/SHA256MSG1/SHA256MSG2 En SHA-NI; PADDD/PXOR/PSRLD... En SSE2/AVX2 ). Se Hace Asi Porque
-// El Asm Inline No Vale Igual En Cada Compilador; Con Intrinsecos El Mismo Fuente Compila
-// En Visual Studio En 64 Y En 32 Bits ( Atom N270 Incluido ).
+// M8AX - Motores SHA-256 x86 Con Intrinsecos, Sin Asm Inline. Asi Compila En
+// Visual Studio En 64 Y 32 Bits, Atom N270 Incluido.
 #include "engines.hpp"
 #include "engines_internal.hpp"
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
@@ -26,7 +23,6 @@
 namespace m8ax
 {
 
-    // ---------- Deteccion CPUID ----------
     CpuShaFeatures detectCpuShaFeatures()
     {
         CpuShaFeatures f;
@@ -106,7 +102,6 @@ namespace m8ax
         std::transform(p.begin(), p.end(), p.begin(),
                        [](unsigned char ch)
                        { return char(std::tolower(ch)); });
-        // Orden De Preferencia En Auto: SHA-NI, Luego AVX2 x8, Luego SSE2 x4 Y Al Final Escalar.
         ShaEngine want = ShaEngine::ShaNi;
         if (p == "escalar" || p == "scalar")
             want = ShaEngine::Scalar;
@@ -116,7 +111,7 @@ namespace m8ax
             want = ShaEngine::Avx2x8;
         else if (p == "shani" || p == "sha-ni" || p == "sha_ni")
             want = ShaEngine::ShaNi;
-        // Cae Al Mejor Disponible Que No Supere Lo Pedido ( Auto Pide El Maximo ).
+        // Si Lo Pedido No Esta En La CPU, Bajo Al Siguiente Que Si Este. Auto Pide El Maximo.
         const ShaEngine order[] = {ShaEngine::ShaNi, ShaEngine::Avx2x8,
                                    ShaEngine::Sse2x4, ShaEngine::Scalar};
         bool reached = false;
@@ -173,10 +168,16 @@ namespace m8ax
         void hashSse2x4(const MinerJobCore &core, const uint32_t *nonces,
                         uint8_t out[][32])
         {
-            hashSimd<__m128i, 4>(core, nonces, out, &vbroadcast, &nonceVec4);
+            hashSimd<__m128i, 4>(core, nonces, out, &nonceVec4);
+        }
+        // Dos Bloques SSE2 Entrelazados: Sin Esto El Core 2 Duo Iba A 2,5 MH/s Y Otros A 5.
+        void hashSse2x8(const MinerJobCore &core, const uint32_t *nonces,
+                        uint8_t out[][32])
+        {
+            hashSimd2<__m128i, 4>(core, nonces, out, &nonceVec4);
         }
 
-    } // Fin De Namespace Detail
+    }
 #endif
 
     void hashHeaderNonces(ShaEngine e, const MinerJobCore &core,
@@ -186,16 +187,22 @@ namespace m8ax
 #if M8AX_X86
         if (e == ShaEngine::Sse2x4)
         {
+            for (; i + 8 <= count; i += 8)
+                detail::hashSse2x8(core, nonces + i, out + i);
             for (; i + 4 <= count; i += 4)
                 detail::hashSse2x4(core, nonces + i, out + i);
         }
         else if (e == ShaEngine::Avx2x8)
         {
+            for (; i + 16 <= count; i += 16)
+                detail::hashAvx2x16(core, nonces + i, out + i);
             for (; i + 8 <= count; i += 8)
                 detail::hashAvx2x8(core, nonces + i, out + i);
         }
         else if (e == ShaEngine::ShaNi)
         {
+            for (; i + 4 <= count; i += 4)
+                detail::hashShaNi4(core, nonces + i, out + i);
             for (; i + 2 <= count; i += 2)
                 detail::hashShaNi2(core, nonces + i, out + i);
             if (i < count)
@@ -207,4 +214,4 @@ namespace m8ax
             hashHeaderNonce(core, nonces[i], out[i]);
     }
 
-} // Fin De Namespace M8ax
+}

@@ -1,43 +1,30 @@
-// M8AX - Pantallas 20 A 29 ( Los Juegos ), Pasadas Al PC Tal Cual
-//
-// Esto No Es Un Juego Nuevo Ni Una Reinterpretacion: La Logica Y El Dibujo
-// Salen De Mi Firmware, De src/drivers/displays/esp23_2432s028r.cpp
-// ( En Cada Bloque Pongo Las Lineas De Donde Viene ). Lo Unico Que Cambia
-// Es La Funcion Pantalla De Cada Juego ( Bucle De 5 s Con Tactil, LED,
-// Serial, getMiningData Y printPoolData ) Por La Version PC: Los Pasos Se
-// Cuentan Desde c.timeSec Con Los ms/paso De Siempre, Se Redibuja Todo Cada
-// Frame En Las Mismas Coordenadas Y Donde Iba printPoolData() Ahora Va
-// Scr::bottomBar(), Que Es La Barra De Abajo Del PC.
-// La Hora Y Los KH/s De Arriba Salen De Scr::localNow()/scr::hashOrig(), En
-// Su Sitio. Y Si El PC Pasa De 999.99 KH/s La Unidad Se Adapta Sola
-// ( Scr::hashUnit() ), En Vez De Quedarse En "KH/s" Mintiendo. Como El Resto.
-//
-// Lo Que Hay Que Tocar Para Que Esto Viva En PC, Y Nada Mas Que Esto:
-//  - Tft.* No Es La TFT De Verdad: Es Un Apaño Sobre c.gfx. Colores RGB565
-//    De Siempre Via C565(), Texto TFT 1/2/3 -> 8/16/24 px, Datum TL/TC/TR/MC.
-//    El setTextPadding Se Ignora Porque Aqui Se Redibuja Todo Cada Frame, No
-//    Hace Falta Tapar Lo De Antes. pushColors ( Ajedrez, Asteroides Y Nemesis )
-//    Vuelca Los Pixeles RGB565 Tal Cual. Y Mientras Corre La Logica El Apaño
-//    Esta Apagado: Los Borrados A Trozos De La Placa Sobran Si Luego Pintas La
-//    Pantalla Entera.
-//  - Millis() Sale De c.timeSec*1000, Sincronizado Cada Frame, Mas Lo Que
-//    Avance El Reloj De Verdad Dentro Del Frame. Asi Los Plazos De Cifras
-//    ( 1200 ms ) Y Ajedrez ( 2000 ms, Profundidad 10 Y Su TT De 2^10 ) Vencen
-//    De Verdad Aunque El Frame Se Quede Pensando. Micros() Si Es El De Verdad
-//    ( El planCada Adaptativo De Asteroides Se Mide Como En La Placa; En PC
-//    Casi Siempre Dara El Minimo, 3 ). esp_random() Es Un Mt19937, Que Para
-//    Tirar Dados Vale De Sobra.
-//  - ledFlash()/digitalWrite() Van A Los LEDs Virtuales ( leds.hpp, Octavo
-//    Repaso ): Cada Juego Hace Sus Destellos Como En La Placa. Delay() Y
-//    vTaskDelay() No Hacen Nada, En PC No Hay Que Esperar A Nadie.
-//  - Cifras Resuelve Una Cuenta Por Frame Como Mucho ( En La Placa Era
-//    Resolver + Delay(10) ) Y El OBJ/S Se Mide Igual, Por Ventana De 1 s.
-//    cifrasTelegram() No Viene: Eso Es De Telegram, No De La Pantalla.
-//  - Entered(C) Es Como Salir Y Volver A Entrar En La Placa: Hanoi, Galaxian,
-//    Nemesis, Asteroides Y Snake Soltaban Su Memoria Al Salir, Asi Que Empiezan
-//    Partida Nueva ( Records Y Partidas Se Quedan, Como Alli ). Ajedrez Suelta
-//    TT/killers/historial, Pero Partida Y Marcador Siguen; Cifras, Tetris, Pong
-//    Y Krakout Siguen Donde Iban. Frame Tarde: Tope De Pasos ( 8, Hanoi 20 ), Resto Fuera; Pong/Krakout, Dt Continuo Con Tope 3.
+// M8AX - Pantallas 20 A 29 ( Los Juegos ), Como En Mi Firmware
+// La Logica Y El Dibujo Salen De src/drivers/displays/esp23_2432s028r.cpp
+// ( En Cada Bloque Pongo De Que Lineas Viene ). En La CYD Cada Juego Iba
+// En Su Bucle De 5 s Con Tactil, LED, Serial Y printPoolData. En PC Los
+// Pasos Salen De c.timeSec, Se Redibuja Todo Cada Frame Y printPoolData
+// Es Scr::bottomBar(). La Hora Y Los KH/s Van En Su Sitio
+// ( Scr::localNow()/scr::hashOrig() ). Si Pasa De 999.99 KH/s, La Unidad
+// Cambia Sola ( Scr::hashUnit() ).
+// - Tft.* Es Un Apano Sobre c.gfx: Colores RGB565 Con C565(), Texto 1/2/3
+//   -> 8/16/24 px, Datum TL/TC/TR/MC. setTextPadding Se Ignora, Que Aqui
+//   Se Redibuja Todo Cada Frame. pushColors Vuelca Los Pixeles Tal Cual
+//   ( Ajedrez, Asteroides, Nemesis ). Mientras Corre La Logica El Apano Va
+//   Apagado: Los Borrados A Trozos Sobran Si Luego Pinto Todo.
+// - Millis() Sale De c.timeSec*1000 Mas Lo Que Avance El Reloj Dentro Del
+//   Frame. Asi Vencen Los Plazos De Cifras ( 1200 ms ) Y Ajedrez ( 2000 ms,
+//   Profundidad 10, TT De 2^10 ) Aunque El Frame Tarde. Micros() Es El De
+//   Verdad ( El planCada De Asteroides Se Mide Como En La Placa; En PC Da
+//   Casi Siempre El Minimo, 3 ). esp_random() Es Un Mt19937.
+// - ledFlash()/digitalWrite() Van A Los LEDs Virtuales ( leds.hpp ).
+//   Delay() Y vTaskDelay() No Hacen Nada.
+// - Cifras Resuelve Una Cuenta Por Frame Como Mucho. El OBJ/S Se Mide Por
+//   Ventana De 1 s. cifrasTelegram() No Viene, Eso Es De Telegram.
+// - Entered(C) Es Salir Y Volver A Entrar: Hanoi, Galaxian, Nemesis,
+//   Asteroides Y Snake Empiezan Partida Nueva ( Records Y Partidas Se
+//   Quedan ). Ajedrez Suelta TT/killers/historial Y La Partida Sigue.
+//   Cifras, Tetris, Pong Y Krakout Siguen Donde Iban. Frame Tarde: Tope
+//   De Pasos 8 ( Hanoi 20 ); Pong/Krakout, Dt Con Tope 3.
 #include "screens_common.hpp"
 #include "leds.hpp"
 #include <chrono>
@@ -57,7 +44,6 @@ namespace m8ax
     using std::max;
     using std::min;
 
-    // ---- Reloj Y Azar Como En La Placa ( Arduino/ESP32 ) ----
     static uint32_t g_virtMs = 0;
     static std::chrono::steady_clock::time_point g_syncReal = std::chrono::steady_clock::now();
     static inline unsigned long millis()
@@ -98,7 +84,6 @@ namespace m8ax
     static EspShim ESP;
 #define CH_CEDE() ((void)0) // En La Placa Cedia CPU Al Minero; Aqui No Hay A Quien Cederle Nada
 
-    // ---- Colores Y Datum De La TFT_eSPI, Los De Siempre ----
     static const uint16_t TFT_BLACK = 0x0000, TFT_WHITE = 0xFFFF, TFT_RED = 0xF800,
                           TFT_GREEN = 0x07E0, TFT_BLUE = 0x001F, TFT_CYAN = 0x07FF,
                           TFT_MAGENTA = 0xF81F, TFT_YELLOW = 0xFFE0, TFT_ORANGE = 0xFDA0,
@@ -106,7 +91,6 @@ namespace m8ax
                           TFT_SKYBLUE = 0x867D;
     static const int TL_DATUM = 0, TC_DATUM = 1, TR_DATUM = 2, MC_DATUM = 3;
 
-    // ---- El Apaño: Tft.* Por Encima De Gfx ----
     struct TftShim
     {
       ScreenContext *c = nullptr;
@@ -195,12 +179,10 @@ namespace m8ax
     };
     static TftShim tft;
 
-    // ---- Contar Los Pasos Desde c.timeSec ----
     struct Acc
     {
       double last = -1;
       double acc = 0;
-      // Los ms Que Han Pasado Desde El Frame Anterior ( 0 Al Entrar )
       double delta(ScreenContext &c, bool entered, double acc0)
       {
         if (entered || last < 0)
@@ -239,13 +221,10 @@ namespace m8ax
     }
     static void fondo(ScreenContext &c) { c.gfx.fillRect(0, 0, 320, 170, c565(TFT_BLACK)); }
 
-    // Antes De Pintar El Numero Con Su Unidad Hay Que Tapar El Hueco Del Hashrate
-    // De Arriba Con El Fondo De Verdad De Esa Zona ( Negro En Los Juegos 20-29,
-    // Que Se Repintan Enteros Cada Frame ). Si No, Se Ve El Resto De Lo De Antes
-    // Debajo ( El KH/s De Cuando El PC Aun No Llegaba A MH/s, Asomando Por Detras
-    // Del MH/s ). El Rectangulo Es Justo: Lo Que Mide El Texto + 2 px Por Lado, De
-    // Y-1 A Y+17 ( Texto Tamaño 2 = 16 px ). Aqui No Hay Fondo Impreso Con KH/s:
-    // Estos Juegos No Usan Imagenes, Solo Este Texto De Arriba.
+    // Antes De Escribir El Hashrate Hay Que Tapar Su Hueco Con Negro ( En Los
+    // Juegos 20-29 El Fondo Es Negro ). Si No, Se Ve El KH/s Viejo Debajo Del
+    // MH/s. Rectangulo Justo: El Texto + 2 px Por Lado, De Y-1 A Y+17
+    // ( Tamano 2 = 16 px ). Aqui No Hay Fondo Con KH/s Impreso.
     static void tapaHashHud(const char *b, int xRight, int y)
     {
       if (!tft.ok())
@@ -350,8 +329,8 @@ namespace m8ax
       tft.setTextDatum(TL_DATUM);
     }
 
-    // La Unidad Hay Que Pasarla Si O Si ( Scr::hashUnit(C) ). Nada De Dejar "KH/s"
-    // Por Defecto, Que En PC Seria Mentira En Cuanto El Numero Vaya En MH/s O Mas.
+    // La Unidad Hay Que Pasarla ( Scr::hashUnit(C) ). Nada De "KH/s" Por
+    // Defecto, Que En PC El Numero Puede Ir En MH/s O Mas.
     static void pongDrawHud(const char *hash, const char *hora, const char *unit)
     {
       tft.setFreeFont(NULL);
@@ -798,12 +777,9 @@ namespace m8ax
         int x = 4 + i * 52;
         tft.drawRect(x, 38, 48, 24, TFT_CYAN);
         tft.setTextColor(TFT_WHITE, TFT_BLACK);
-        // El Numero Va Centrado En Su Cuadrado ( x+24, Centro Vertical 38+12=50 ).
-        // Ojo Con La Fuente Del PC: Con Segoe UI/GDI El Digito Queda Bajo En Su
-        // Caja ( La Base Va A ~1,08*Tam Del Borde De Arriba Y Mide ~0,70*Tam De
-        // Alto ), Asi Que Al Datum MC Se Le Piden 4 px Por Encima Del Centro
-        // ( 50-4=46 ) Y El Digito Cae Donde Toca.
-        // Antes Se Pedia 51 Y Se Veia Bajo Dentro Del Cuadrado. Se Notaba.
+        // El Numero Centrado En Su Cuadrado ( x+24, Centro Y=50 ). Con Segoe El
+        // Digito Queda Bajo En Su Caja, Asi Que Al Datum MC Le Pido Y=46 Y Cae
+        // En El Centro. Antes 51 Y Se Veia Bajo.
         tft.drawString(std::to_string(cf.nums[i]), x + 24, 46);
       }
 
@@ -814,7 +790,7 @@ namespace m8ax
       tft.drawString("OBJETIVO", 4, 70);
       tft.setTextSize(3);
       tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-      tft.drawString(std::to_string(cf.target), 150, 59); // 8 px Mas Arriba, Que Ahi Quedaba Bajo ( Octavo Repaso )
+      tft.drawString(std::to_string(cf.target), 150, 59); // 8 px Mas Arriba, Que Ahi Quedaba Bajo
       cifDrawRate();
       tft.drawFastHLine(0, 92, 320, TFT_DARKGREY);
 
@@ -852,11 +828,9 @@ namespace m8ax
       tft.setTextSize(1);
     }
 
-    // Linea De Arriba: Hora A La Izquierda Y Hashrate A La Derecha. El Centro
-    // ( x~140-180, Y~2-20 ) Se Deja Libre A Proposito, Que Ahi Van Los 3 LEDs
-    // Virtuales De Esta Pantalla ( La 21 ), Entre La Hora ( x=4, Unos 70 De Ancho )
-    // Y El Hashrate ( Pegado A x=316, Empieza En x>=219 ).
-    // En Ese Hueco No Se Pinta Nada, Que Luego Se Pisan.
+    // Hora A La Izquierda, Hashrate A La Derecha. El Centro ( x~140-180,
+    // Y~2-20 ) Libre Para Los 3 LEDs De La 21, Entre La Hora ( x=4 ) Y El
+    // Hashrate ( Pegado A x=316 ). Ahi No Pinto Nada.
     static void cifDrawTop(const char *hora, const char *hash, const char *unit)
     {
       tft.setFreeFont(NULL);
@@ -865,11 +839,9 @@ namespace m8ax
       tft.setTextColor(TFT_WHITE, TFT_BLACK);
       tft.setTextPadding(110);
       tft.setTextDatum(TL_DATUM);
-      // La Hora Arriba Del Todo ( Y=4 -> Y=0 ), A La Izquierda Como Siempre
-      // ( Noveno Repaso ). Aqui No Hay Fecha: Arriba Va Hora + Hashrate, Como En
-      // El Original, Y El Hashrate Sube Con La Hora Para Que La Linea Quede
-      // Alineada. Los LEDs De Cifras Van Abajo ( 160,161 ),
-      // No Pisan Esta Zona Ni De Lejos.
+      // La Hora Arriba Del Todo ( Y=4 -> Y=0 ), A La Izquierda. Aqui No Hay
+      // Fecha: Hora + Hashrate, Como En El Original. Los LEDs De Cifras Van
+      // Abajo ( 160,161 ).
       tft.drawString(hora, 4, 0);
       char b[24];
       snprintf(b, sizeof(b), "%s %s", hash, unit);
@@ -7119,8 +7091,8 @@ namespace m8ax
     }
 
     // ===========================================================================
-    // M8AX - Las Pantallas 20-29 En PC ( Sustituyen A Las De La Placa:
-    // Mismo Orden De Siempre, Logica -> Dibujo Entero -> printPoolData )
+    // M8AX - Las Pantallas 20-29 En PC: Logica -> Dibujo Entero ->
+    // printPoolData, En El Orden De Siempre
     // ===========================================================================
 
     static void hud(ScreenContext &c) // El pongDrawHud De Siempre: Hora Y KH/s Arriba
@@ -7158,9 +7130,8 @@ namespace m8ax
         cifSolveUs += micros() - t0;
         cifSolveN++;
         cifWinN++;
-        // Destello De Mi Firmware Al Resolver Cada Cuenta: Verde Si Sale
-        // Exacta, Rojo Si No. En El Port Se Habia Quedado Por El Camino Y
-        // En Cifras Los LEDs No Hacian Nada.
+        // Destello Al Resolver Cada Cuenta: Verde Si Sale Exacta, Rojo Si No,
+        // Como En Mi Firmware. Faltaba Y En Cifras Los LEDs No Hacian Nada.
         ledFlash(!cf.exacto, cf.exacto, false, LED_FLASH_MS);
         cf.nextAt = millis() + CIF_PAUSA_MS;
       }
@@ -7213,10 +7184,9 @@ namespace m8ax
         }
         else if (hnPaso(now))
         {
-          // Disco Aterrizado: Destello Con La Mascara Del Disco, Como En
-          // Mi Firmware. Esto Se Habia Quedado Por El Camino En El Port
-          // ( Se Tiraba El Retorno De hnPaso ) Y Por Eso En Hanoi No Se
-          // Encendia Ningun LED En El PC.
+          // Disco Aterrizado: Destello Con La Mascara Del Disco, Como En Mi
+          // Firmware. Faltaba ( Se Tiraba El Retorno De hnPaso ) Y En Hanoi No Se
+          // Encendia Ningun LED.
           int c = hn.disco % 7 + 1;
           ledFlash(c & 1, c & 2, c & 4, LED_FLASH_MS);
         }
@@ -7461,9 +7431,8 @@ namespace m8ax
         {
           float vxAntes = pg.vx;
           bool punto = pongStep(dt / steps);
-          // Golpe De Pala: La Bola Cambia De Sentido Sin Punto. Los 3 LEDs
-          // A Tope PONG_LED_MS, Como En Mi Firmware ( Esto Se Perdio En El
-          // Port Y En Pong Los LEDs No Hacian Nada ).
+          // Golpe De Pala: Los 3 LEDs A Tope PONG_LED_MS, Como En Mi Firmware.
+          // Faltaba Y En Pong Los LEDs No Hacian Nada.
           if (!punto && ((vxAntes < 0) != (pg.vx < 0)))
             ledFlash(true, true, true, PONG_LED_MS);
           if (punto)
@@ -7556,8 +7525,8 @@ namespace m8ax
         for (int i = 0; i < steps; i++)
         {
           int ev = brkStep(dt / steps);
-          // LEDs Como En Mi Firmware: Ladrillo Rojo, Pala Los 3 A Tope.
-          // En El Port No Se Miraban Los Eventos Y No Hacian Nada.
+          // LEDs Como En Mi Firmware: Ladrillo Rojo, Pala Los 3 A Tope. Faltaba
+          // Mirar Los Eventos Y No Hacian Nada.
           if (ev & BRK_EV_LADRILLO)
             ledFlash(true, false, false, PONG_LED_MS);
           if (ev & BRK_EV_PALA)

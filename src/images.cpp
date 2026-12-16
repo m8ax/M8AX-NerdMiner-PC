@@ -75,9 +75,8 @@ namespace m8ax
         const ImageInfo &info = IMAGE_INFO[int(img)];
         if (info.offset + size_t(info.width) * info.height * 2 > g_size)
             return;
-        // Yo Convierto Cada Imagen De RGB565 A RGB888 Una Sola Vez Y La
-        // Guardo. Antes Lo Hacia Pixel A Pixel En Cada Frame, Y Eso Es CPU
-        // Que Le Robo Al Minero Para Nada: La Imagen Es Siempre La Misma.
+        // Convierto RGB565 A RGB888 Una Sola Vez Y Lo Guardo. Cada Frame Era CPU
+        // Robada Al Minero Para Nada.
         static std::map<int, std::vector<uint32_t>> cacheRgb;
         auto it = cacheRgb.find(int(img));
         if (it == cacheRgb.end())
@@ -88,8 +87,7 @@ namespace m8ax
             for (int i = 0; i < info.width * info.height; i++)
             {
                 uint16_t v = src[i];
-                // RGB565 A RGB888 Con Redondeo, Que Da Menos Bandas De Color
-                // Que Truncando.
+                // Con Redondeo, Que Da Menos Bandas Que Truncando.
                 uint32_t r = (((v >> 11) & 31) * 255 + 15) / 31;
                 uint32_t g = (((v >> 5) & 63) * 255 + 31) / 63;
                 uint32_t b = ((v & 31) * 255 + 15) / 31;
@@ -110,9 +108,6 @@ namespace m8ax
                         rgb.data() + size_t(row) * info.width + (x0 - x),
                         size_t(x1 - x0) * sizeof(uint32_t));
         }
-        // Marcado Como Fondo Intacto: Al Presentar A Ventana Grande, Estos
-        // Pixeles Salen De La Version x4 En Alta Resolucion ( Ver Abajo ).
-        // Lo Que Se Dibuje Encima Despues Desmarca Su Zona En La Mascara.
         gfx.noteBackgroundImage(int(img), x, y, info.width, info.height);
     }
 
@@ -127,16 +122,9 @@ namespace m8ax
         drawImage(gfx, greenBottom ? Img::BottomPoolG : Img::BottomPool, 0, 170);
     }
 
-    // ---- Fondo En Alta Resolucion: x4 Con Lanczos ----
-    // M8AX - Las Imagenes De Las Pantallas Son Arrays RGB565 De 320 px De
-    // Ancho. En La CYD Perfectas; En Ventana Grande, Ampliadas A Bloques O
-    // Con El Suavizado Generico, Se Quedan Pobres. Esto Las Pre-Escala x4
-    // Una Sola Vez Y Las Guarda: Primero Se Quitan Las Bandas Del RGB565
-    // ( En Degradados El Color Salta De 8 En 8 Y Se Ven Franjas ), Luego
-    // Lanczos-3, Que Amplia Sin Bloques Y Sin Emborronar Como El Bilineal, Y
-    // Al Final Un Toque De Nitidez Suave. No Se Inventa Dibujo: Es La Misma
-    // Imagen. El Detalle Que No Esta En Los 320 px No Va A Aparecer, Eso
-    // Que Quede Claro, Pero La Ampliacion Sale Limpia.
+    // Pre-Escalo x4 Una Vez: Primero Quito Las Bandas Del RGB565, Luego
+    // Lanczos-3 Y Al Final Un Poco De Nitidez. No Me Invento Dibujo, Es La
+    // Misma Imagen; El Detalle Que No Esta En Los 320 px No Aparece.
 
     using FPixel = std::array<float, 3>;
 
@@ -151,7 +139,6 @@ namespace m8ax
         return (std::sin(px) / px) * (std::sin(px / 3.0f) / (px / 3.0f));
     }
 
-    // Pesos De Lanczos Para Pasar De nIn A nOut Pixeles: 6 Vecinos Por Salida.
     struct Taps
     {
         std::vector<std::array<int, 6>> idx;
@@ -202,10 +189,8 @@ namespace m8ax
                                float((((v >> 5) & 63) * 255 + 31) / 63),
                                float(((v & 31) * 255 + 15) / 31)};
         }
-        // Debanding: En Zonas De Degradado, Promedia Los Vecinos Casi Iguales
-        // ( El Escalon Del RGB565 Es De Unos 8 Niveles En rojo/azul Y 4 En
-        // Verde ). En Bordes De Verdad La Diferencia Es Grande Y No Se Toca,
-        // Que La Letra Impresa En La Imagen No Se Emborrone.
+        // Promedio Vecinos Casi Iguales Para Quitar El Escalon Del RGB565. En
+        // Bordes De Verdad No Toco Nada, Que La Letra No Se Emborrone.
         std::vector<FPixel> suave = base;
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++)
@@ -235,7 +220,6 @@ namespace m8ax
                 suave[size_t(y) * W + x] = {acc[0] / peso, acc[1] / peso,
                                             acc[2] / peso};
             }
-        // Lanczos Separable: Primero Horizontal, Luego Vertical.
         Taps tx = makeTaps(W, W * S), ty = makeTaps(H, H * S);
         std::vector<FPixel> horiz(size_t(W * S) * H);
         for (int y = 0; y < H; y++)
@@ -269,8 +253,7 @@ namespace m8ax
                 }
                 grande[size_t(y) * W * S + x] = acc;
             }
-        // Nitidez Suave ( Unsharp ): Recupera El Borde Que El Escalado
-        // Ablanda, Con El Empuje Limitado Para Que No Salgan Halos.
+        // Nitidez Suave Con El Empuje Limitado, Que No Salgan Halos.
         out.w = W * S;
         out.h = H * S;
         out.px.resize(grande.size());
@@ -322,8 +305,7 @@ namespace m8ax
         entry.hi = buildHiRes(img);
         entry.uso = ++g_hiResClock;
         auto inserted = g_hiResCache.emplace(int(img), std::move(entry));
-        // Cache Con Tope: Cada Fondo x4 Son Unos 3,5 MB. Con 6 Caben El De
-        // Arriba, El De Abajo Y Los De Las Pantallas Vecinas Sin Pasarse.
+        // Tope De 6: Cada Fondo x4 Son Unos 3,5 MB.
         while (g_hiResCache.size() > 6)
         {
             auto viejo = g_hiResCache.begin();
@@ -340,7 +322,7 @@ namespace m8ax
 
     bool compositeHiResBackground(Gfx &gfx, uint32_t *dst, int dstW, int dstH,
                                   int ox, int oy, int w, int h,
-                                  double brightness)
+                                  double brightness, bool entero)
     {
         if (!dst || !gfx.hasBackground() || w <= FB_W || h <= FB_H)
             return false;
@@ -355,15 +337,9 @@ namespace m8ax
         uint32_t brilloBits = 0;
         std::memcpy(&brilloBits, &brillo, sizeof brilloBits);
 
-        // Yo Cacheo El Fondo Ya Escalado Al Tamano De La Ventana. Antes
-        // Recomponia El Fondo x4 Con Bilineal Pixel A Pixel En Cada Frame:
-        // En Ventana Grande Eso Era Un Nucleito Entero Solo Para Dibujar, Y
-        // Como El Minero Usa Todos Los Hilos, Ese Nucleito Salia Del
-        // Hashrate. Por Eso En Ventana Pequena Minaba Mas Rapido. Ahora El
-        // Fondo Escalado Se Calcula Una Vez Y Solo Se Rehace Si Cambia El
-        // Tamano, La Pantalla, El Fondo O El Brillo. En Cada Frame Solo
-        // Copio La Base Y Pinto Encima Lo Dibujado, Que Es Lo Unico Que
-        // Cambia. El Aspecto Es El Mismo Pixel A Pixel.
+        // Guardo El Fondo Ya Escalado A Ventana. Recomponerlo Cada Frame Era Un
+        // Nucleito Entero Solo Para Dibujar, Y Salia Del Hashrate. Solo Lo Rehago
+        // Si Cambia Tamano, Fondo O Brillo.
         struct CacheFondo
         {
             std::vector<Gfx::BgPlacement> placements;
@@ -371,6 +347,10 @@ namespace m8ax
             uint32_t brilloBits = 0;
             std::vector<uint32_t> base;      // Fondo Escalado + Bandas Negras
             std::vector<int> x0, x1, y0, y1; // Salida De Cada Pixel Del FB
+            // Lo Pintado La Ultima Vez: Solo Repinto Lo Que Cambie.
+            uint32_t *dstPintado = nullptr;
+            std::vector<uint32_t> fbAntes;
+            std::vector<uint8_t> maskAntes;
         };
         static CacheFondo cache;
         bool misma = cache.dstW == dstW && cache.dstH == dstH &&
@@ -396,7 +376,7 @@ namespace m8ax
             {
                 const HiResImage *hi = hiResImage(Img(pl.img));
                 if (!hi)
-                    return false; // Sin Blob No Hay Fondo Grande
+                    return false;
                 his.push_back(hi);
             }
             CacheFondo nueva;
@@ -408,10 +388,9 @@ namespace m8ax
             nueva.w = w;
             nueva.h = h;
             nueva.brilloBits = brilloBits;
-            nueva.base.assign(size_t(dstW) * dstH, 0); // Bandas Negras
-            // Mapa De Salida A Pixel Del Framebuffer ( Vecino Mas Cercano:
-            // El Dibujo De Encima Y Los Juegos Quedan Nitidos ), Y Su
-            // Inverso: Que Rectangulo De Salida Le Toca A Cada Pixel.
+            nueva.base.assign(size_t(dstW) * dstH, 0);
+            // Que Rectangulo De Salida Le Toca A Cada Pixel Del Framebuffer, Con
+            // Vecino Mas Cercano Para Que Lo Dibujado Encima Quede Nitido.
             std::vector<int> fbX(w), fbY(h);
             for (int x = 0; x < w; x++)
                 fbX[size_t(x)] = std::min(FB_W - 1, int((x + 0.5) * FB_W / w));
@@ -433,8 +412,7 @@ namespace m8ax
                 nueva.y0[size_t(fy)] = std::min(nueva.y0[size_t(fy)], y);
                 nueva.y1[size_t(fy)] = std::max(nueva.y1[size_t(fy)], y + 1);
             }
-            // El Fondo x4 Escalado A Ventana, Una Sola Vez. En Orden, Que
-            // Si Dos Fondos Se Solapan Manda El Ultimo, Como En La Mascara.
+            // En Orden: Si Dos Fondos Se Solapan Manda El Ultimo, Como En La Mascara.
             for (size_t i = 0; i < placements.size(); i++)
             {
                 const Gfx::BgPlacement &pl = placements[i];
@@ -482,34 +460,80 @@ namespace m8ax
             }
             cache = std::move(nueva);
         }
-        // En Cada Frame: Copio La Base Cacheada Y Pinto Encima Solo Lo Que
-        // La Mascara Marca Como Dibujado ( Juegos, Barras, LEDs, El Hueco
-        // Del KH Borrado ), Tal Cual Del Framebuffer, Nitido.
-        std::memcpy(dst, cache.base.data(),
-                    size_t(dstW) * dstH * sizeof(uint32_t));
+        // El Doble Buffer Se Queda Con Lo De La Ultima Vez Y Solo Repinto Lo Que
+        // Cambio. Entero Solo Si Main Lo Pide O Si La Base Se Rehizo.
+        bool todo = entero || !misma || cache.dstPintado != dst ||
+                    cache.fbAntes.size() != size_t(FB_W) * FB_H;
+        if (todo)
+            std::memcpy(dst, cache.base.data(),
+                        size_t(dstW) * dstH * sizeof(uint32_t));
         for (int fy = 0; fy < FB_H; fy++)
         {
             const uint8_t *maskRow = &mask[size_t(fy) * FB_W];
             const uint32_t *fbRow = fb + size_t(fy) * FB_W;
+            const uint8_t *maskAntesRow =
+                todo ? nullptr : &cache.maskAntes[size_t(fy) * FB_W];
+            const uint32_t *fbAntesRow =
+                todo ? nullptr : &cache.fbAntes[size_t(fy) * FB_W];
             int oy0 = oy + cache.y0[size_t(fy)];
             int oy1 = oy + cache.y1[size_t(fy)];
             if (oy1 <= oy0)
                 continue;
-            for (int fx = 0; fx < FB_W; fx++)
+            for (int fx = 0; fx < FB_W;)
             {
-                if (maskRow[fx])
-                    continue; // Fondo Intacto: Ya Va En La Base
-                int ox0 = ox + cache.x0[size_t(fx)];
-                int ox1 = ox + cache.x1[size_t(fx)];
-                if (ox1 <= ox0)
+                bool fondo = maskRow[fx] != 0;
+                bool cambio = todo || maskRow[fx] != maskAntesRow[fx] ||
+                              (!fondo && fbRow[fx] != fbAntesRow[fx]);
+                if (!cambio || (todo && fondo))
+                {
+                    fx++; // Fondo Intacto: Ya Va En La Base O No Cambio
                     continue;
-                uint32_t c = fbRow[fx];
-                for (int y = oy0; y < oy1; y++)
-                    std::fill(dst + size_t(y) * dstW + ox0,
-                              dst + size_t(y) * dstW + ox1, c);
+                }
+                // Tramo Seguido Igual: Se Pinta De Una Vez, No Pixel A Pixel.
+                int fx1 = fx + 1;
+                while (fx1 < FB_W)
+                {
+                    bool fondo1 = maskRow[fx1] != 0;
+                    bool cambio1 = todo || maskRow[fx1] != maskAntesRow[fx1] ||
+                                   (!fondo1 && fbRow[fx1] != fbAntesRow[fx1]);
+                    if (!cambio1 || fondo1 != fondo ||
+                        (!fondo && fbRow[fx1] != fbRow[fx]))
+                        break;
+                    fx1++;
+                }
+                int ox0 = ox + cache.x0[size_t(fx)];
+                int ox1 = ox + cache.x1[size_t(fx1 - 1)];
+                if (ox1 > ox0)
+                {
+                    if (fondo)
+                    {
+                        // Vuelve A Ser Fondo: Se Copia Su Trozo De La Base.
+                        for (int y = oy0; y < oy1; y++)
+                            std::memcpy(dst + size_t(y) * dstW + ox0,
+                                        cache.base.data() +
+                                            size_t(y) * dstW + ox0,
+                                        size_t(ox1 - ox0) * sizeof(uint32_t));
+                    }
+                    else
+                    {
+                        uint32_t c = fbRow[fx];
+                        for (int y = oy0; y < oy1; y++)
+                            std::fill(dst + size_t(y) * dstW + ox0,
+                                      dst + size_t(y) * dstW + ox1, c);
+                    }
+                }
+                fx = fx1;
             }
         }
+        cache.dstPintado = dst;
+        if (cache.fbAntes.size() != size_t(FB_W) * FB_H)
+            cache.fbAntes.resize(size_t(FB_W) * FB_H);
+        std::memcpy(cache.fbAntes.data(), fb,
+                    size_t(FB_W) * FB_H * sizeof(uint32_t));
+        if (cache.maskAntes.size() != mask.size())
+            cache.maskAntes.resize(mask.size());
+        std::memcpy(cache.maskAntes.data(), mask.data(), mask.size());
         return true;
     }
 
-} // Fin De Namespace M8ax
+}

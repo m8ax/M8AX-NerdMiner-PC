@@ -1,8 +1,7 @@
 // M8AX - NerdMiner En PC: Ventana Win32, Framebuffer 320x240 Escalado Y Pantalla Completa
-// El Frame Se Compone Entero Fuera De Pantalla ( Bandas Negras + Imagen Escalada Suave +
-// Letra Nitida + LEDs, Que Ya Van En El Framebuffer ) Y Se Presenta De Golpe Con UN BitBlt.
-// Antes Se Pintaba Directo Sobre La Ventana: FillRect Negro, Luego StretchBlt Y Luego La
-// Letra Con TextOut. Cada Paso Intermedio Se Podia Llegar A Ver, Y Eso Era El Parpadeo.
+// Monto La Pantalla Entera Aparte ( Bandas Negras, Imagen Escalada,
+// Letra Y LEDs ) Y La Pego De Golpe Con Un BitBlt. Antes Pintaba
+// Directo En La Ventana Y Se Veia Cada Paso: Eso Era El Parpadeo.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,7 +10,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
-#include <shellapi.h> // Shell_NotifyIcon, Para La Bandeja
+#include <shellapi.h>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -44,18 +43,21 @@ static int g_screen = 0;
 static bool g_auto = false;
 static double g_autoTimer = 0;
 static bool g_fullscreen = false;
+static HMENU g_barraMenu = nullptr;
+static HMENU g_menuOpciones = nullptr;
 static RECT g_savedRect{};
 static DWORD g_savedStyle = 0;
 static int g_scaleX = 0, g_scaleY = 0, g_scaleW = 0, g_scaleH = 0;
 static AppState g_state;
 static LedController g_leds;
 static LedOutput g_ledOut;
-// Doble Buffer: Aqui Se Monta El Frame Entero, Al Tamano Del Cliente, Y Luego Va A Pantalla Con Un Solo
-// BitBlt ( Ver Render() ). Solo Se Recrea Si Cambia El Tamano ( Resize O Pantalla Completa ).
+// Aqui Monto El Frame Entero Y Luego Lo Pego A Pantalla De Golpe
+// ( Ver Render() ). Solo Lo Rehago Si Cambia El Tamano, Que Rehacerlo
+// Cada Frame Es Gastar CPU Para Nada.
 static HDC g_backDc = nullptr;
 static HBITMAP g_backBmp = nullptr;
 static HBITMAP g_backOld = nullptr;
-static uint32_t *g_backBits = nullptr; // Pixeles Del Doble Buffer, Para Componer Por Capas
+static uint32_t *g_backBits = nullptr;
 static int g_backW = 0, g_backH = 0;
 
 static void releaseBackBuffer()
@@ -73,21 +75,28 @@ static void releaseBackBuffer()
     g_backW = g_backH = 0;
 }
 
+static bool g_animActiva = false;
 static bool ensureBackBuffer(HWND hwnd, int w, int h)
 {
     if (g_backDc && g_backW == w && g_backH == h)
+        return true;
+    // Revoloteando Al Arrancar El Tamano Cambia En Cada Frame: Si El
+    // Doble Buffer Ya Es Tan Grande Como El Tamano Final, Se Reutiliza
+    // Tal Cual Y Se Pinta Solo El Trozo Que Toca. Recrear El Bitmap 60
+    // Veces Por Segundo Seria Gastar CPU Para Nada.
+    if (g_animActiva && g_backDc && g_backW >= w && g_backH >= h)
         return true;
     releaseBackBuffer();
     HDC screen = GetDC(hwnd);
     if (!screen)
         return false;
     g_backDc = CreateCompatibleDC(screen);
-    // DIB De 32 Bits, Como El Framebuffer De Gfx. Asi La Letra Con ANTIALIASED_QUALITY Sale Igual De
-    // Nitida Que En Pantalla Y El BitBlt Final Es Copia Directa, Sin Convertir Nada.
+    // DIB De 32 Bits Como Mi Framebuffer: La Letra Sale Nitida Y El
+    // BitBlt Final Es Copiar Y Ya Esta, Sin Convertir Nada.
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -h; // De Arriba Abajo
+    bi.bmiHeader.biHeight = -h;
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
@@ -125,6 +134,9 @@ static void toggleFullscreen(HWND hwnd)
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+        // En Pantalla Completa La Barra De Menu Desaparece, Que Ahi
+        // Solo Quiero Mi Pantalla. Al Salir Vuelve Tal Cual Estaba.
+        SetMenu(hwnd, nullptr);
         SetWindowLong(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
                      mi.rcMonitor.right - mi.rcMonitor.left,
@@ -135,6 +147,8 @@ static void toggleFullscreen(HWND hwnd)
     else
     {
         SetWindowLong(hwnd, GWL_STYLE, g_savedStyle);
+        if (g_barraMenu)
+            SetMenu(hwnd, g_barraMenu);
         SetWindowPos(hwnd, nullptr, g_savedRect.left, g_savedRect.top,
                      g_savedRect.right - g_savedRect.left,
                      g_savedRect.bottom - g_savedRect.top,
@@ -151,20 +165,26 @@ static void nextScreen(int delta)
     g_autoTimer = 0;
 }
 
-// ---- Bandeja Del Sistema ( Minimizar A Tray ) ----
-// Al Minimizar, La Ventana Se Esconde Y Queda Solo El Icono Junto Al Reloj, Con El Hashrate
-// En El Tooltip. El Minero Sigue En Sus Hilos, Y La Web, Los LEDs, Los Pitidos Y El Cambio
-// Automatico De Pantalla Siguen Como Si Nada. Lo Unico Que Para Es Dibujar Una Ventana Que
-// Nadie Ve ( Ver El Bucle De WinMain ): Esa CPU, Mejor Para Minar. Doble Clic En El Icono O
-// Restaurar Y La Ventana Vuelve; Salir Cierra De Verdad.
+// Al Minimizar Escondo La Ventana Y Dejo Solo El Icono Junto Al
+// Reloj, Con El Hashrate Al Pasar El Raton. El Minero Sigue Minando
+// Igual Y La Web, Los LEDs Y Los Pitidos Tambien. Lo Unico Que Paro
+// Es Dibujar Una Ventana Que Nadie Ve, Que Esa CPU Es Para Minar.
+// Doble Clic En El Icono Y Vuelve; Salir Cierra De Verdad.
 #define WM_TRAYICON (WM_APP + 1)
 static const UINT TRAY_ICON_ID = 1;
 static const UINT ID_TRAY_RESTORE = 1001;
 static const UINT ID_TRAY_EXIT = 1002;
-static HICON g_iconBig = nullptr;   // 32x32, Ventana Y Alt+Tab
-static HICON g_iconSmall = nullptr; // 16x16, Titulo, Barra Y Bandeja
+static const UINT ID_HORARIO_SIEMPRE = 1003;
+static const UINT ID_HORARIO_NOCHE = 1004;
+static const UINT ID_HORARIO_DIA = 1005;
+static const UINT ID_YOUTUBE = 1006;
+static const UINT ID_PAYPAL = 1007;
+static HICON g_iconBig = nullptr;
+static HICON g_iconSmall = nullptr;
 static bool g_inTray = false;
-static UINT g_taskbarCreatedMsg = 0; // explorer.exe Se Ha Reiniciado
+static UINT g_taskbarCreatedMsg = 0;      // explorer.exe Se Ha Reiniciado
+static UINT g_traemeMsg = 0;              // La Segunda Instancia Me Pide Salir Al Frente
+static HANDLE g_mutexInstancia = nullptr; // Vivo Todo El Proceso: Una Sola Instancia
 
 static void trayTooltip(char *buf, size_t n)
 {
@@ -208,8 +228,8 @@ static void removeTrayIcon(HWND hwnd)
     Shell_NotifyIconA(NIM_DELETE, &nid);
 }
 
-// El Hashrate Del Tooltip Se Refresca Como Mucho 1 Vez Por Segundo, Y Solo Si El Texto Cambio. No Hay
-// Que Marear A La Bandeja.
+// El Hashrate Del Icono Lo Refresco Una Vez Por Segundo Como Mucho,
+// Y Solo Si Ha Cambiado. No Hay Que Marear A La Bandeja.
 static void updateTrayTooltip(HWND hwnd)
 {
     if (!g_inTray)
@@ -234,9 +254,9 @@ static void minimizeToTray(HWND hwnd)
 {
     if (g_inTray)
         return;
-    // Si Estabamos En Pantalla Completa, Primero Se Sale A Ventana. Si No, El Cursor Quedaria Oculto
-    // Sobre El Escritorio Y No Habria Forma De Pinchar El Menu De La Bandeja. Al Restaurar Vuelve En
-    // Ventana.
+    // Si Estoy En Pantalla Completa Y Minimizo, Primero Salgo A Ventana.
+    // Si No, El Cursor Se Queda Oculto En El Escritorio Y No Hay Forma
+    // De Pinchar El Menu De La Bandeja.
     if (g_fullscreen)
         toggleFullscreen(hwnd);
     g_inTray = true;
@@ -258,15 +278,109 @@ static void restoreFromTray(HWND hwnd)
     BringWindowToTop(hwnd);
 }
 
+// ---- Mi Horario De Minar ----
+// Tres Opciones Y Nada Mas: Todo El Tiempo, De Noche De 20h A 8h Y De
+// Dia De 8h A 20h. Doce Horas Y Doce Horas, Que Se Entienda De Un
+// Vistazo. Fuera De Horario Los Hilos Mineros Paran Y La CPU Queda
+// Libre, Pero El Programa Sigue Vivo: Pantallas, Web, Telegram Y
+// Precios Como Siempre. Al Entrar En Horario Reanuda Solo.
+static std::string g_horario = "siempre";
+
+static bool tocaMinarAhora()
+{
+    if (g_horario == "noche" || g_horario == "dia")
+    {
+        std::time_t t = std::time(nullptr);
+        std::tm tmv{};
+        localtime_s(&tmv, &t);
+        int hora = tmv.tm_hour;
+        bool esDia = hora >= 8 && hora < 20;
+        return g_horario == "dia" ? esDia : !esDia;
+    }
+    return true;
+}
+
+static void aplicaHorario()
+{
+    if (g_miner)
+        g_miner->setPaused(!tocaMinarAhora());
+}
+
+static void refrescaMenuOpciones()
+{
+    if (!g_menuOpciones)
+        return;
+    CheckMenuItem(g_menuOpciones, ID_HORARIO_SIEMPRE,
+                  MF_BYCOMMAND | (g_horario == "siempre" ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_menuOpciones, ID_HORARIO_NOCHE,
+                  MF_BYCOMMAND | (g_horario == "noche" ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_menuOpciones, ID_HORARIO_DIA,
+                  MF_BYCOMMAND | (g_horario == "dia" ? MF_CHECKED : MF_UNCHECKED));
+}
+
+static void eligeHorario(const char *horario)
+{
+    g_horario = horario;
+    aplicaHorario();
+    refrescaMenuOpciones();
+    int numero = g_horario == "dia" ? 2 : g_horario == "noche" ? 3
+                                                               : 1;
+    g_cfg.horario = numero;
+    guardaHorarioEnConfig(g_cfg.path, numero);
+}
+
+// Mi Barra De Menu De Arriba, Visible Como En Todos Los Programas,
+// Que Si No La Gente No Sabe Que Hay Menu. Un Desplegable Opciones
+// Con Mi Horario De Minar Y Salir, Y A La Derecha Del Todo Mi
+// Donación PayPal Y Mi YouTube, Que Al Pincharlos Se Abren En El
+// Navegador. El De La Bandeja Sigue Igual, Para Quien Ya Lo Conozca.
+static HMENU creaBarraMenu()
+{
+    HMENU opciones = CreatePopupMenu();
+    HMENU barra = CreateMenu();
+    if (!opciones || !barra)
+        return nullptr;
+    auto marca = [](const char *h)
+    { return MF_STRING | (g_horario == h ? MF_CHECKED : MF_UNCHECKED); };
+    AppendMenuW(opciones, marca("siempre"), ID_HORARIO_SIEMPRE,
+                L"Minar Todo El Tiempo");
+    AppendMenuW(opciones, marca("dia"), ID_HORARIO_DIA,
+                L"Minar Por El Día De 8h A 20h");
+    AppendMenuW(opciones, marca("noche"), ID_HORARIO_NOCHE,
+                L"Minar De 20h A 8h Por La Noche");
+    AppendMenuW(opciones, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(opciones, MF_STRING, ID_TRAY_EXIT, L"Salir");
+    AppendMenuW(barra, MF_POPUP, (UINT_PTR)opciones, L"Opciones");
+    // MF_RIGHTJUSTIFY Manda Mi Donación Y Mi YouTube A La Derecha
+    // Del Todo De La Barra, Separados De Opciones. Sin Desplegable:
+    // Pinchar Y Abre.
+    AppendMenuW(barra, MF_STRING | MF_RIGHTJUSTIFY, ID_PAYPAL,
+                L"Donación PayPal");
+    AppendMenuW(barra, MF_STRING, ID_YOUTUBE, L"M8AX YouTube");
+    g_menuOpciones = opciones;
+    g_barraMenu = barra;
+    return barra;
+}
+
 static void trayMenu(HWND hwnd)
 {
     HMENU menu = CreatePopupMenu();
     if (!menu)
         return;
-    AppendMenuA(menu, MF_STRING, ID_TRAY_RESTORE, "Restaurar");
-    AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuA(menu, MF_STRING, ID_TRAY_EXIT, "Salir");
-    SetMenuDefaultItem(menu, ID_TRAY_RESTORE, FALSE);
+    auto marca = [](const char *h)
+    { return MF_STRING | (g_horario == h ? MF_CHECKED : MF_UNCHECKED); };
+    AppendMenuW(menu, marca("siempre"), ID_HORARIO_SIEMPRE,
+                L"Minar Todo El Tiempo");
+    AppendMenuW(menu, marca("dia"), ID_HORARIO_DIA,
+                L"Minar Por El Día De 8h A 20h");
+    AppendMenuW(menu, marca("noche"), ID_HORARIO_NOCHE,
+                L"Minar De 20h A 8h Por La Noche");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (g_inTray)
+        AppendMenuW(menu, MF_STRING, ID_TRAY_RESTORE, L"Restaurar");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Salir");
+    if (g_inTray)
+        SetMenuDefaultItem(menu, ID_TRAY_RESTORE, FALSE);
     POINT pt;
     GetCursorPos(&pt);
     // SetForegroundWindow Va Antes De TrackPopupMenu. Con La Ventana Oculta, Sin Esto El Menu No Se
@@ -277,18 +391,23 @@ static void trayMenu(HWND hwnd)
         pt.x, pt.y, 0, hwnd, nullptr);
     DestroyMenu(menu);
     PostMessage(hwnd, WM_NULL, 0, 0); // Para Que El Menu Se Cierre Del Todo
-    if (cmd == ID_TRAY_RESTORE)
+    if (cmd == ID_HORARIO_SIEMPRE)
+        eligeHorario("siempre");
+    else if (cmd == ID_HORARIO_NOCHE)
+        eligeHorario("noche");
+    else if (cmd == ID_HORARIO_DIA)
+        eligeHorario("dia");
+    else if (cmd == ID_TRAY_RESTORE)
         restoreFromTray(hwnd);
     else if (cmd == ID_TRAY_EXIT)
-        DestroyWindow(hwnd); // WM_DESTROY Quita El Icono Y Cierra
+        PostMessage(hwnd, WM_CLOSE, 0, 0);
 }
 
-// WM_SIZING: Al Estirar Con El Raton La Imagen No Se Deforma. El Area Cliente Guarda Siempre El 320x240
-// Del Framebuffer, O Sea 4:3. Esto Solo Manda En El Arrastre Manual De Un Borde O Una Esquina:
-// Maximizar, Aero Snap Y Pantalla Completa ( F11 / Alt+Enter ) No Pasan Por WM_SIZING, Ocupan Lo Que
-// Ocupan Y El Contenido Va Centrado Con Bandas Negras Si No Da 4:3 ( Ver Render() ). Si No Hay Que
-// Tocar El Rectangulo Propuesto ( Pantalla Completa, Maximizada O Sin Borde De Redimension ) Devuelve
-// False Y Que Lo Gestione DefWindowProc.
+// Al Estirar La Ventana Con El Raton Mantengo El 4:3 De Mi 320x240,
+// Que Si No Mi Pantalla Se Deforma. Esto Solo Es Para Arrastrar Un
+// Borde O Una Esquina: Maximizar Y Pantalla Completa Ocupan Lo Que
+// Ocupan Y Ahi Pongo Bandas Negras Si Hace Falta ( Ver Render() ). Si
+// No Toca Tocar Nada, Devuelvo False Y Que Lo Haga Windows.
 static bool keepClientAspectOnSizing(HWND hwnd, WPARAM edge, RECT *r)
 {
     if (g_fullscreen || IsZoomed(hwnd))
@@ -306,8 +425,8 @@ static bool keepClientAspectOnSizing(HWND hwnd, WPARAM edge, RECT *r)
     if (!left && !right && !top && !bottom)
         return false;
 
-    // Marco Y Caption Reales De Esta Ventana, Con Su DPI De Ahora: Lo Que Sobra Entre El Rectangulo De
-    // Ventana Y El Cliente. Asi El 4:3 Es El Del Cliente, No El De La Ventana Entera.
+    // Mido El Marco De Verdad De Mi Ventana, Con Su DPI: El 4:3 Tiene Que
+    // Ser El De Dentro, No El De La Ventana Entera Con Marco Y Todo.
     RECT win{}, cli{};
     GetWindowRect(hwnd, &win);
     GetClientRect(hwnd, &cli);
@@ -321,10 +440,9 @@ static bool keepClientAspectOnSizing(HWND hwnd, WPARAM edge, RECT *r)
     if (frameH < 0)
         frameH = 0;
 
-    // El Cliente Que Propone El Raton, Corregido A 4:3 Segun Por Donde Se Estire: Borde Lateral, Manda
-    // El Ancho Y El Alto Sale Solo ( Arriba Fijo, Crece Hacia Abajo ); Borde De Arriba O Abajo, Manda
-    // El Alto Y El Ancho Sale Solo ( Izquierda Fija, Crece A La Derecha ); Esquina, Encaja Dentro De Lo
-    // Propuesto Y La Esquina Nunca Pasa De Donde Esta El Raton En Ningun Eje.
+    // Segun Por Donde Estires Manda El Ancho O El Alto Y El Otro Sale Solo
+    // Para Que De 4:3. En Una Esquina Encajo Dentro De Lo Que Marca El
+    // Raton, Sin Pasar De Ahi En Ningun Lado.
     int w = (r->right - r->left) - frameW;
     int h = (r->bottom - r->top) - frameH;
     if ((left || right) && (top || bottom))
@@ -350,8 +468,6 @@ static bool keepClientAspectOnSizing(HWND hwnd, WPARAM edge, RECT *r)
         h = FB_H;
     }
 
-    // El Lado Contrario Al Que Se Arrastra Se Queda Anclado. Solo Se Mueven Los Lados Que Se Estan
-    // Estirando, Y El Que Sale Derivado.
     if (left)
         r->left = r->right - (w + frameW);
     else
@@ -363,6 +479,194 @@ static bool keepClientAspectOnSizing(HWND hwnd, WPARAM edge, RECT *r)
     return true;
 }
 
+// ---- Animacion De Arranque ----
+// Al Abrir, Mi Ventana Revolotea Por La Pantalla Dos Segundos, Haciendose
+// Pequena Y Grande, Y De Repente Pum, En El Centro A Su Tamano De Siempre.
+// Es Mi Firma Al Abrir, Que Se Note Que Es Mi Programa. El Minero Arranca
+// Antes Y Mina Mientras Tanto, Que Esto Es Solo Mover La Ventana. Si Yo
+// Pincho, Pulso Una Tecla O Muevo La Ventana, Se Corta Y Queda Centrada
+// Al Momento: Nada De Secuestrarme El PC Dos Segundos. El Cliente Guarda
+// El 4:3 Todo El Rato Y La Ventana No Se Sale Del Area De Trabajo.
+static ULONGLONG g_animInicio = 0;
+static RECT g_animWa{};
+static int g_animClienteW = 0, g_animClienteH = 0;
+static int g_animFinalX = 0, g_animFinalY = 0;
+static int g_animFinalW = 0, g_animFinalH = 0;
+
+static RECT rectAnimacion(double t)
+{
+    // t Va De 0 A 1. Hasta El 82% Revolotea De Lado A Lado Encogiendo Y
+    // Creciendo, Y Al Final El Pum: Llega Al Centro, Se Pasa Un Pelo Y
+    // Se Asienta. Con El Tiempo Real, No A Pasos Fijos, Que Si No Va A
+    // Saltos.
+    const double pi = 3.14159265358979;
+    double escala, dxF, dyF;
+    if (t < 0.82)
+    {
+        double u = t / 0.82;
+        double env = 1.0 - 0.75 * u;
+        dxF = std::sin(u * 2.5 * pi) * env;
+        dyF = -std::sin(u * 3.5 * pi + 0.6) * env;
+        escala = 0.62 - 0.27 * std::cos(u * 3.0 * pi);
+    }
+    else
+    {
+        double v = (t - 0.82) / 0.18;
+        double c1 = 1.70158, c3 = c1 + 1.0;
+        double e = 1.0 + c3 * (v - 1) * (v - 1) * (v - 1) +
+                   c1 * (v - 1) * (v - 1);
+        double dx0 = 0.25;
+        double dy0 = -std::sin(3.5 * pi + 0.6) * 0.25;
+        dxF = dx0 * (1.0 - e);
+        dyF = dy0 * (1.0 - e);
+        int waW = int(g_animWa.right - g_animWa.left);
+        int waH = int(g_animWa.bottom - g_animWa.top);
+        double sitio = std::min(double(waW) / g_animFinalW,
+                                double(waH) / g_animFinalH);
+        double pum = std::max(0.0, std::min(0.05, sitio - 1.0));
+        escala = 0.89 + 0.11 * e + std::sin(v * pi) * pum;
+    }
+    int clienteW = std::max(160, int(g_animClienteW * escala + 0.5));
+    int clienteH = std::max(120, clienteW * FB_H / FB_W);
+    RECT wr{0, 0, clienteW, clienteH};
+    // TRUE: Con Mi Barra De Menu, Que Come Su Alto Y El Cliente Tiene
+    // Que Seguir En 4:3 Revoloteando Igual Que Quieto.
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, TRUE);
+    int winW = wr.right - wr.left, winH = wr.bottom - wr.top;
+    int waW = int(g_animWa.right - g_animWa.left);
+    int waH = int(g_animWa.bottom - g_animWa.top);
+    double ampX = std::max(0, (waW - winW) / 2) * 0.92;
+    double ampY = std::max(0, (waH - winH) / 2) * 0.92;
+    int cx = g_animFinalX + g_animFinalW / 2;
+    int cy = g_animFinalY + g_animFinalH / 2;
+    int x = int(cx + dxF * ampX - winW / 2.0 + 0.5);
+    int y = int(cy + dyF * ampY - winH / 2.0 + 0.5);
+    // Sin Salirse Del Area De Trabajo, Que Revolotear Si, Perderse No.
+    if (winW <= waW)
+        x = std::max(int(g_animWa.left),
+                     std::min(x, int(g_animWa.right) - winW));
+    else
+        x = int(g_animWa.left);
+    if (winH <= waH)
+        y = std::max(int(g_animWa.top),
+                     std::min(y, int(g_animWa.bottom) - winH));
+    else
+        y = int(g_animWa.top);
+    return RECT{x, y, x + winW, y + winH};
+}
+
+static void terminaAnimacion(HWND hwnd, bool alCentro)
+{
+    if (!g_animActiva)
+        return;
+    g_animActiva = false;
+    if (alCentro && !g_fullscreen && !IsZoomed(hwnd) && !IsIconic(hwnd))
+        SetWindowPos(hwnd, nullptr, g_animFinalX, g_animFinalY,
+                     g_animFinalW, g_animFinalH,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+}
+
+static void pasoAnimacion(HWND hwnd)
+{
+    if (!g_animActiva)
+        return;
+    double t = double(GetTickCount64() - g_animInicio) / 2000.0;
+    if (t >= 1.0)
+    {
+        terminaAnimacion(hwnd, true);
+        return;
+    }
+    RECT r = rectAnimacion(t);
+    RECT actual{};
+    GetWindowRect(hwnd, &actual);
+    if (r.left == actual.left && r.top == actual.top &&
+        r.right == actual.right && r.bottom == actual.bottom)
+        return;
+    SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left,
+                 r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+}
+
+// Al Cerrar Hace La Misma Locura Que Al Abrir Pero Al Reves: Un
+// Segundo Encogiendo Y Revoloteando Y Se Cierra. El Minero Para Lo
+// Primero De Todo, Que Si No El PC Se Queda Tieso Como Me Pasaba
+// Antes. Si Pincho Durante El Revoloteo, Se Cierra Ya Sin Esperar.
+static bool g_cierreActiva = false;
+static ULONGLONG g_cierreInicio = 0;
+static RECT g_cierreDesde{};
+static RECT g_cierreWa{};
+
+static void empiezaCierre(HWND hwnd)
+{
+    if (g_cierreActiva)
+    {
+        DestroyWindow(hwnd);
+        return;
+    }
+    // En La Bandeja O Minimizado No Hay Ventana Que Revolotee: Cierro
+    // Directo, Sin Revoloteo Fantasma.
+    if (g_inTray || IsIconic(hwnd) || !IsWindowVisible(hwnd))
+    {
+        DestroyWindow(hwnd);
+        return;
+    }
+    if (g_fullscreen)
+        toggleFullscreen(hwnd);
+    if (g_animActiva)
+        terminaAnimacion(hwnd, true);
+    // Lo Primero, Dejar De Minar: El Revoloteo Es Solo Mover La
+    // Ventana, Con La CPU Ya Libre.
+    if (g_miner)
+        g_miner->stop();
+    // La Barra De Menu Fuera Para El Revoloteo De Cierre, Que
+    // Encogiendo Se Partiria En Dos Lineas Y Quedaria Feo.
+    SetMenu(hwnd, nullptr);
+    GetWindowRect(hwnd, &g_cierreDesde);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+    g_cierreWa = mi.rcWork;
+    g_cierreActiva = true;
+    g_animActiva = true;
+    g_cierreInicio = GetTickCount64();
+}
+
+static void pasoCierre(HWND hwnd)
+{
+    if (!g_cierreActiva)
+        return;
+    double t = double(GetTickCount64() - g_cierreInicio) / 1000.0;
+    if (t >= 1.0)
+    {
+        g_cierreActiva = false;
+        g_animActiva = false;
+        DestroyWindow(hwnd);
+        return;
+    }
+    const double pi = 3.14159265358979;
+    double escala = 1.0 - 0.85 * t * t;
+    int w0 = int(g_cierreDesde.right - g_cierreDesde.left);
+    int h0 = int(g_cierreDesde.bottom - g_cierreDesde.top);
+    int winW = std::max(80, int(w0 * escala + 0.5));
+    int winH = std::max(60, int(h0 * escala + 0.5));
+    int waW = int(g_cierreWa.right - g_cierreWa.left);
+    int waH = int(g_cierreWa.bottom - g_cierreWa.top);
+    double ampX = std::max(0, (waW - winW) / 2) * 0.92 * t;
+    double ampY = std::max(0, (waH - winH) / 2) * 0.92 * t;
+    int cx = int(g_cierreWa.left) + waW / 2;
+    int cy = int(g_cierreWa.top) + waH / 2;
+    int x = int(cx + std::sin(t * 3.0 * pi) * ampX - winW / 2.0 + 0.5);
+    int y = int(cy - std::sin(t * 4.0 * pi + 0.6) * ampY - winH / 2.0 + 0.5);
+    if (winW <= waW)
+        x = std::max(int(g_cierreWa.left),
+                     std::min(x, int(g_cierreWa.right) - winW));
+    if (winH <= waH)
+        y = std::max(int(g_cierreWa.top),
+                     std::min(y, int(g_cierreWa.bottom) - winH));
+    SetWindowPos(hwnd, nullptr, x, y, winW, winH,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+}
+
 static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     // explorer.exe Se Ha Reiniciado Y Los Iconos De La Bandeja Se Pierden. Si Estamos Ahi, Hay Que
@@ -371,6 +675,20 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         if (g_inTray)
             addTrayIcon(hwnd);
+        return 0;
+    }
+    // Me Han Intentado Abrir Otra Vez Y La Segunda Instancia Me Trae Al Frente: Salgo De La
+    // Bandeja Si Estaba Ahi, Me Desminimizo Si Estaba Minimizado Y Me Pongo Delante.
+    if (g_traemeMsg && msg == g_traemeMsg)
+    {
+        if (g_animActiva)
+            terminaAnimacion(hwnd, true);
+        restoreFromTray(hwnd);
+        if (IsIconic(hwnd))
+            ShowWindow(hwnd, SW_RESTORE);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
         return 0;
     }
     if (msg == WM_TRAYICON)
@@ -387,11 +705,82 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     }
+    if (g_cierreActiva &&
+        (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN ||
+         msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CLOSE))
+    {
+        g_cierreActiva = false;
+        g_animActiva = false;
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    // Si Toco Algo Revoloteando Al Arrancar, Se Acaba El Revoloteo Y
+    // Queda Centrada. Ese Clic No Cambia De Pantalla Ni Nada. F11,
+    // Minimizar Y Cerrar Funcionan Como Siempre, Pero Primero La Dejo
+    // Centrada.
+    if (g_animActiva)
+    {
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+        {
+            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            bool manda = wp == VK_F11 || wp == VK_ESCAPE ||
+                         (wp == VK_RETURN && alt);
+            terminaAnimacion(hwnd, true);
+            if (!manda)
+                return 0;
+        }
+        else if (msg == WM_CHAR || msg == WM_LBUTTONDOWN ||
+                 msg == WM_RBUTTONDOWN || msg == WM_MOUSEWHEEL)
+        {
+            terminaAnimacion(hwnd, true);
+            return 0;
+        }
+        else if (msg == WM_NCLBUTTONDOWN || msg == WM_NCRBUTTONDOWN ||
+                 msg == WM_ENTERSIZEMOVE)
+        {
+            terminaAnimacion(hwnd, true);
+        }
+        else if (msg == WM_SYSCOMMAND &&
+                 ((wp & 0xFFF0) == SC_MINIMIZE ||
+                  (wp & 0xFFF0) == SC_MAXIMIZE ||
+                  (wp & 0xFFF0) == SC_CLOSE ||
+                  (wp & 0xFFF0) == SC_MOVE || (wp & 0xFFF0) == SC_SIZE))
+        {
+            terminaAnimacion(hwnd, true);
+        }
+        else if (msg == WM_SIZE &&
+                 (wp == SIZE_MINIMIZED || wp == SIZE_MAXIMIZED))
+        {
+            terminaAnimacion(hwnd, false);
+        }
+    }
     switch (msg)
     {
+    case WM_INITMENU:
+        refrescaMenuOpciones();
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wp) == ID_HORARIO_SIEMPRE)
+            eligeHorario("siempre");
+        else if (LOWORD(wp) == ID_HORARIO_NOCHE)
+            eligeHorario("noche");
+        else if (LOWORD(wp) == ID_HORARIO_DIA)
+            eligeHorario("dia");
+        else if (LOWORD(wp) == ID_TRAY_EXIT)
+            PostMessage(hwnd, WM_CLOSE, 0, 0);
+        else if (LOWORD(wp) == ID_YOUTUBE)
+            ShellExecuteW(hwnd, L"open", L"https://youtube.com/m8ax",
+                          nullptr, nullptr, SW_SHOWNORMAL);
+        else if (LOWORD(wp) == ID_PAYPAL)
+            ShellExecuteW(hwnd, L"open", L"https://paypal.me/m8ax",
+                          nullptr, nullptr, SW_SHOWNORMAL);
+        else
+            break;
+        return 0;
+    case WM_CLOSE:
+        empiezaCierre(hwnd);
+        return 0;
     case WM_SYSCOMMAND:
-        // Minimizar ( Boton, Menu De Ventana O Barra De Tareas ) Va A La Bandeja, No A La Barra De
-        // Tareas.
         if ((wp & 0xFFF0) == SC_MINIMIZE)
         {
             minimizeToTray(hwnd);
@@ -411,27 +800,34 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PostQuitMessage(0);
         return 0;
     case WM_SIZING:
-        // Arrastrar Un Borde O Una Esquina Mantiene El Cliente En 4:3, Sin Deformar La Imagen.
-        // Maximizar Y Pantalla Completa No Pasan Por Aqui: Ahi Manda El Letterbox De Render(), Que
-        // Centra Sin Deformar.
         if (keepClientAspectOnSizing(hwnd, wp, (RECT *)lp))
             return TRUE;
         break;
     case WM_ERASEBKGND:
-        // Nada De Borrar El Fondo A La Vista: El Frame Llega Ya Compuesto En El Doble Buffer Y Tapa
-        // Todo El Cliente. Si Windows Borrara Con La Brocha De La Clase Antes De Cada Repintado (
-        // Resize, Destapar La Ventana ), Se Veria El Flash.
+        // Nada De Borrar El Fondo A La Vista, Que Se Ve El Flash. Mi Frame
+        // Ya Llega Entero Del Doble Buffer Y Tapa Todo.
         return 1;
     case WM_PAINT:
     {
-        // Repintado Que Pide Windows ( Destapar, Resize Modal... ): Se Vuelca El Ultimo Frame
-        // Compuesto, Sin Recomponer Ni Borrar Nada. El Bucle Principal Presenta El Siguiente Frame
-        // Entero En 33 ms O Menos, Ya Al Tamano Nuevo Si Cambio.
+        // Si Windows Me Pide Repintar, Pego El Ultimo Frame Tal Cual, Sin
+        // Rehacer Nada. El Siguiente Ya Lo Pinto En El Bucle, En 33 ms O
+        // Menos.
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
+        if (g_animActiva)
+        {
+            // Revoloteando Presenta El Bucle A 60 fps: Pintar Aqui El
+            // Frame De Antes A Otro Tamano Seria Un Parpadeo.
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
         if (g_backDc)
         {
-            BitBlt(hdc, 0, 0, g_backW, g_backH, g_backDc, 0, 0, SRCCOPY);
+            RECT rcP{};
+            GetClientRect(hwnd, &rcP);
+            BitBlt(hdc, 0, 0, std::min(g_backW, int(rcP.right)),
+                   std::min(g_backH, int(rcP.bottom)), g_backDc, 0, 0,
+                   SRCCOPY);
         }
         else
         {
@@ -478,7 +874,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             {
                 g_auto = !g_auto;
                 g_state.autoMode = g_auto;
-                g_state.avisaModoAuto(g_auto); // Cartelito En El Medio
+                g_state.avisaModoAuto(g_auto);
                 g_autoTimer = 0;
             }
             return 0;
@@ -530,9 +926,6 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_input.mouseDown = false;
         ReleaseCapture();
         return 0;
-    case WM_RBUTTONDOWN:
-        nextScreen(1);
-        return 0;
     case WM_MOUSEWHEEL:
         nextScreen(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
         return 0;
@@ -540,12 +933,11 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProc(hwnd, msg, wp, lp);
 }
 
-// ---- Avisos A Pantalla Completa, Como En El Firmware ----
-// Bloque Minado ( mensajeBloque ): Fondo Negro, Letra Grande De Color Aleatorio, Parpadea
-// Cada 5 s ( Visible 3 s ) Alternando ES/EN Hasta Que Se Toca O Se Hace Clic. Navidad Y
-// Ano Nuevo ( nevarFelicita ): Nieve 5 s Y Texto 1,5 s, Del 20 Dic Al 6 Ene, Al Arrancar
-// Y Luego Los Dias Pares A Y Media En Horas Pares ( 8-15, 19-23 Y Hasta Las 2 ), Una Vez
-// Por Hora. Sin Pitidos Extra.
+// Bloque Minado: Fondo Negro, Letra Grande De Color Al Azar, Parpadea
+// Cada 5 s ( Visible 3 s ) Alternando ES/EN Hasta Que Tocas O Haces
+// Clic. Navidad Y Ano Nuevo: Nieve 5 s Y Texto 1,5 s, Del 20 Dic Al 6
+// Ene, Al Arrancar Y Luego Los Dias Pares A Y Media En Horas Pares
+// ( 8-15, 19-23 Y Hasta Las 2 ), Una Vez Por Hora. Sin Pitidos Extra.
 static void dibujaAvisos(double timeSec)
 {
     bool ingles = false;
@@ -566,7 +958,6 @@ static void dibujaAvisos(double timeSec)
         g_gfx.text(160, 185, "youtube.com/m8ax", 16, col(255, 255, 255), 1);
         return;
     }
-    // Navidad Y Ano Nuevo
     static bool arranqueHecho = false;
     static int claveHecha = -1;
     static double navDesde = -100.0;
@@ -575,9 +966,18 @@ static void dibujaAvisos(double timeSec)
     static double ultimoT = 0;
     double dt = timeSec - ultimoT;
     ultimoT = timeSec;
-    std::time_t tt = (std::time_t)nowEpoch();
-    std::tm tmv{};
-    localtime_s(&tmv, &tt);
+    // La Hora Local Solo Cambia Una Vez Por Segundo: Convertirla En
+    // Cada Frame Era Trabajo Repetido Para Nada.
+    static int64_t epochCache = -1;
+    static std::tm tmvCache{};
+    int64_t epochAhora = nowEpoch();
+    if (epochAhora != epochCache)
+    {
+        epochCache = epochAhora;
+        std::time_t tt = (std::time_t)epochAhora;
+        localtime_s(&tmvCache, &tt);
+    }
+    std::tm tmv = tmvCache;
     int mes = tmv.tm_mon + 1, dia = tmv.tm_mday;
     int clave = mes * 10000 + dia * 100 + tmv.tm_hour;
     bool toca = false;
@@ -607,7 +1007,7 @@ static void dibujaAvisos(double timeSec)
         return;
     g_gfx.fillRect(0, 0, FB_W, FB_H, col(0, 0, 0));
     if (t < 5.0)
-    {                                                 // Nieve: Copos Blancos De 2x2 Cayendo
+    {
         float vel = navCopos > 100 ? 200.0f : 114.0f; // 5 px Cada 25 ms, 4 px Cada 35 ms
         for (int i = 0; i < navCopos; i++)
         {
@@ -618,7 +1018,7 @@ static void dibujaAvisos(double timeSec)
         }
     }
     else
-    { // Texto Grande Centrado, Color Al Azar
+    {
         static const Color pal[] = {col(255, 60, 60), col(60, 255, 60),
                                     col(255, 255, 60), col(60, 255, 255), col(255, 60, 255),
                                     col(255, 160, 40), col(255, 255, 255)};
@@ -636,7 +1036,7 @@ static void render(HWND hwnd, double timeSec)
     GetClientRect(hwnd, &rc0);
     int cw0 = rc0.right - rc0.left, ch0 = rc0.bottom - rc0.top;
     if (cw0 <= 0 || ch0 <= 0)
-    { // Minimizada: No Hay Nada Que Presentar
+    {
         g_input.clicked = false;
         g_input.typed = 0;
         g_input.backspace = false;
@@ -648,45 +1048,55 @@ static void render(HWND hwnd, double timeSec)
     g_scaleX = (cw0 - g_scaleW) / 2;
     g_scaleY = (ch0 - g_scaleH) / 2;
     g_gfx.beginTextOverlay(scale0 > 1.05);
-    g_gfx.beginFrame(); // Mascara De Fondo Nueva Para Este Frame
+    g_gfx.beginFrame();
     ScreenContext ctx{g_gfx, g_miner->stats(), g_net->data(), g_cfg, g_input,
                       timeSec, g_screen, g_auto, g_miner->threadCount(), &g_state};
     drawScreen(ctx);
-    dibujaAvisos(timeSec); // Bloque Minado O Navidad, Como El Firmware
-    // Lo Que Manda La Web: Apagar Pantalla, Parpadeo, Noche Y Brillo ( Como El Firmware )
+    dibujaAvisos(timeSec);
     double factor = 1.0;
     bool blank = false;
     {
         factor = g_state.brightness.load() / 255.0;
         if (g_state.nightMode.load() == 1)
             factor *= 0.25;
+        int64_t epochAhora = nowEpoch();
         blank = !g_state.screenOn.load() || g_state.nightMode.load() == 2 ||
-                (nowEpoch() < g_state.blinkUntilEpoch.load() &&
-                 (nowEpoch() % 2) == 0);
+                (epochAhora < g_state.blinkUntilEpoch.load() &&
+                 (epochAhora % 2) == 0);
         uint32_t *px = g_gfx.pixels();
         if (blank)
         {
-            for (int i = 0; i < FB_W * FB_H; i++)
-                px[i] = 0;
+            std::memset(px, 0, size_t(FB_W) * FB_H * sizeof(uint32_t));
         }
         else if (factor < 0.999)
         {
+            // Tabla De Brillo De 256 Valores, Hecha Una Vez Por Factor:
+            // Atenuar Pixel A Pixel Con Multiplicaciones En Cada Frame
+            // Era Lo Mismo Una Y Otra Vez. El Resultado Es El Mismo,
+            // Valor A Valor, Que Con La Cuenta De Antes.
+            static uint32_t tabla[256];
+            static double factorTabla = -1.0;
+            if (factor != factorTabla)
+            {
+                factorTabla = factor;
+                for (int i = 0; i < 256; i++)
+                    tabla[i] = uint32_t(i * factor);
+            }
             for (int i = 0; i < FB_W * FB_H; i++)
             {
                 uint32_t v = px[i];
-                uint32_t r = uint32_t(((v >> 16) & 255) * factor);
-                uint32_t g = uint32_t(((v >> 8) & 255) * factor);
-                uint32_t b = uint32_t((v & 255) * factor);
-                px[i] = (r << 16) | (g << 8) | b;
+                px[i] = (tabla[(v >> 16) & 255] << 16) |
+                        (tabla[(v >> 8) & 255] << 8) | tabla[v & 255];
             }
         }
-        // Los 3 LEDs Virtuales RGB, Como Los De La CYD, Cada Uno En El Hueco Libre De Su Pantalla (
-        // Tabla ledPosicion En leds.hpp ). Con LEDs OFF En La Web Desaparecen Del Todo, No Se Dibujan.
-        // Cada LED Lleva Carcasa Oscura Con Aro Gris: De Noche El Brillo Logico Es 15/255 Como En El
-        // Firmware, Y Sobre Fondos Claros ( Donacion, Gracias ) El Punto Tenue Parecia Apagado Aunque
-        // Funcionaba. El Brillo Visual Mapea 15 -> 195 Y 255 -> 255 ( A 120 Se Veian Apagados De Mas;
-        // Tenue De Noche, Pero Con El Color R/G/B Bien Claro, Como El LED Fisico De La CYD ), Y Con Un
-        // Brillo Blanco En La Esquina Cuando Esta Encendido.
+        // Mis 3 LEDs Virtuales, Cada Uno En El Hueco De Su Pantalla ( Tabla
+        // ledPosicion En leds.hpp ). Si En La Web Pones LEDs OFF, Fuera, No
+        // Se Dibujan. Llevan Carcasa Oscura Con Aro Gris Porque De Noche El
+        // Brillo Es 15/255 Como En Mi Firmware Y En Fondos Claros Parecia
+        // Apagado. El Brillo Que Se Ve Mapea 15 -> 195 Y 255 -> 255 ( A 120
+        // Se Veia Apagado De Mas ): Tenue De Noche, Pero Que Se Vea El
+        // Color, Como El LED De La CYD. Y Un Brillo Blanco En La Esquina
+        // Cuando Esta Encendido.
         if (!g_state.ledsOff.load())
         {
             const uint8_t br[3] = {g_ledOut.r, g_ledOut.g, g_ledOut.b};
@@ -745,27 +1155,75 @@ static void render(HWND hwnd, double timeSec)
         }
     }
 
-    // Aqui Se Compone El Frame ENTERO En El Doble Buffer ( Bandas Negras + Imagen Escalada + Letra
-    // Nitida; Los LEDs Ya Van Pintados En El Framebuffer ) Y Se Presenta Con Un Solo BitBlt. Antes Todo
-    // Esto Iba Directo Al DC De La Ventana: El FillRect Negro De Cada Frame, La Imagen Sin Letra Y La
-    // Letra TextOut A TextOut Eran Estados Intermedios Visibles A 30 fps. Ese Era El Parpadeo. Y Si El
-    // Offscreen No Se Pudiera Crear ( Sin Memoria ), Se Compone Directo A Pantalla Como Antes: Peor,
-    // Pero Nunca Pantalla Negra.
+    // Aqui Monto El Frame Entero En El Doble Buffer Y Lo Pego Con Un Solo
+    // BitBlt. Antes Pintaba Directo En La Ventana Y Cada Paso Se Veia A
+    // 30 fps: Ese Era El Parpadeo. Y Si El Doble Buffer No Se Puede
+    // Crear, Pinto Directo Como Antes. Peor, Pero Nunca Pantalla Negra.
+    // Si El Frame Es El Mismo Que Ya Esta En Pantalla, No Repinto Nada.
+    // En Pantallas Quietas Pasa Casi Siempre Entre Segundo Y Segundo, Y
+    // Esa CPU Va Para Minar. Comparar Con memcmp Es Mucho Mas Barato
+    // Que Montarlo Todo Otra Vez.
+    static std::vector<uint32_t> fbAntes;
+    static std::vector<uint8_t> maskAntes;
+    static uint64_t textoAntes = 0, fondoAntes = 0;
+    static bool antesValido = false, antesBlank = false;
+    static bool antesCompuesto = false;
+    static int antesCw = 0, antesCh = 0, antesScaleX = 0, antesScaleY = 0;
+    static int antesScaleW = 0, antesScaleH = 0;
+    static double antesFactor = -1.0;
+    static uint32_t *antesBackBits = nullptr;
+    uint64_t textoHash = g_gfx.textQueueHash();
+    uint64_t fondoHash = g_gfx.bgPlacements().size();
+    for (const auto &pl : g_gfx.bgPlacements())
+        fondoHash = fondoHash * 1099511628211ull ^
+                    uint64_t(uint32_t(pl.img) | (uint32_t(pl.x) << 8) |
+                             (uint32_t(pl.y) << 16) | (uint32_t(pl.w) << 24));
+    bool mismoTamano = cw0 == antesCw && ch0 == antesCh &&
+                       g_scaleX == antesScaleX && g_scaleY == antesScaleY &&
+                       g_scaleW == antesScaleW && g_scaleH == antesScaleH;
+    bool identico = antesValido && !g_animActiva && mismoTamano &&
+                    blank == antesBlank && factor == antesFactor &&
+                    textoHash == textoAntes && fondoHash == fondoAntes &&
+                    fbAntes.size() == size_t(FB_W) * FB_H &&
+                    std::memcmp(fbAntes.data(), g_gfx.pixels(),
+                                size_t(FB_W) * FB_H * sizeof(uint32_t)) == 0 &&
+                    maskAntes.size() == g_gfx.bgMask().size() &&
+                    std::memcmp(maskAntes.data(), g_gfx.bgMask().data(),
+                                maskAntes.size()) == 0;
+    if (identico)
+    {
+        g_input.clicked = false;
+        g_input.typed = 0;
+        g_input.backspace = false;
+        return;
+    }
+    // Solo Rehago El Frame Entero Si Hay Que Borrar Lo De Antes: La Letra
+    // Se Ha Movido, Vengo De Negro, Ha Cambiado El Tamano O El Buffer Es
+    // Otro. Si No, Solo Lo Que Ha Cambiado.
+    bool entero = !antesValido || !mismoTamano || blank != antesBlank ||
+                  textoHash != textoAntes || !antesCompuesto ||
+                  antesBackBits != g_backBits;
     bool conBuffer = ensureBackBuffer(hwnd, cw0, ch0);
+    if (antesBackBits != g_backBits)
+        entero = true;
     HDC pantalla = GetDC(hwnd);
     HDC hdc = conBuffer ? g_backDc : pantalla;
-    // Fondos En Alta Resolucion: Si La Pantalla Lleva Imagen Original De
-    // Fondo, Se Compone Por Capas En El Doble Buffer. El Fondo Intacto
-    // Sale De Su Version x4 Con Lanczos Y Sin Bandas RGB565 ( images.cpp
-    // ), Y El Dibujo De Encima ( Juegos, Barras, LEDs, El Hueco Del KH
-    // Borrado ) Va Tal Cual Del Framebuffer, Nitido. La Letra Despues, En
-    // Su Capa Nitida Como Siempre. Sin Fondo, O Sin Doble Buffer, El
-    // Escalado Suave HALFTONE De Antes. A Escala 1, Tal Cual.
+    // Si La Pantalla Lleva Mi Imagen De Fondo, La Compongo Por Capas: El
+    // Fondo Sale De Su Version x4 Con Lanczos Y Sin Bandas RGB565
+    // ( images.cpp ), Y Encima Va Mi Dibujo Del Framebuffer Tal Cual. La
+    // Letra Despues, Nitida Como Siempre. Sin Fondo O Sin Doble Buffer,
+    // El Escalado Suave De Antes. A Escala 1, Tal Cual.
     bool compuesto = false;
-    if (conBuffer && !blank && g_backBits)
+    // Revoloteando No Uso El Fondo En Alta Resolucion: Su Base Cacheada
+    // Es Para Un Tamano Y Al Revolotear El Tamano Cambia En Cada Frame,
+    // Rehacerla Seria Lo Mas Caro De Todo. Esos Dos Segundos Va El
+    // Escalado Suave De Siempre, En Movimiento No Se Nota, Y Al Pum En
+    // El Centro Vuelve El Fondo Bueno Como Siempre.
+    if (conBuffer && !blank && g_backBits && !g_animActiva &&
+        g_backW == cw0 && g_backH == ch0)
         compuesto = compositeHiResBackground(g_gfx, g_backBits, cw0, ch0,
                                              g_scaleX, g_scaleY, g_scaleW,
-                                             g_scaleH, factor);
+                                             g_scaleH, factor, entero);
     if (!compuesto)
     {
         // Bandas Negras, En El Offscreen: No Se Ven Hasta El Blit. Solo
@@ -787,13 +1245,76 @@ static void render(HWND hwnd, double timeSec)
         BitBlt(pantalla, 0, 0, cw0, ch0, g_backDc, 0, 0, SRCCOPY);
     ReleaseDC(hwnd, pantalla);
 
+    if (fbAntes.size() != size_t(FB_W) * FB_H)
+        fbAntes.resize(size_t(FB_W) * FB_H);
+    std::memcpy(fbAntes.data(), g_gfx.pixels(),
+                size_t(FB_W) * FB_H * sizeof(uint32_t));
+    if (maskAntes.size() != g_gfx.bgMask().size())
+        maskAntes.resize(g_gfx.bgMask().size());
+    std::memcpy(maskAntes.data(), g_gfx.bgMask().data(), maskAntes.size());
+    textoAntes = textoHash;
+    fondoAntes = fondoHash;
+    antesBlank = blank;
+    antesCompuesto = compuesto;
+    antesCw = cw0;
+    antesCh = ch0;
+    antesScaleX = g_scaleX;
+    antesScaleY = g_scaleY;
+    antesScaleW = g_scaleW;
+    antesScaleH = g_scaleH;
+    antesFactor = factor;
+    antesBackBits = g_backBits;
+    antesValido = conBuffer;
+
     g_input.clicked = false;
     g_input.typed = 0;
     g_input.backspace = false;
 }
 
+// M8AX - Que Windows No Me Frene Al Minimizar: En Primer Plano Minaba
+// A Unos 22 MH/s Y Minimizado La Pool Me Marcaba Unos 4, Porque
+// Windows Frena Lo Que No Se Ve Para Ahorrar Bateria. Al Arrancar Le
+// Digo Que A Mi No Me Frene, Y Minimizado Mina Igual Que En Primer
+// Plano. La Prioridad La Quiero A 5 Siempre, Como Prime95: Si Uso El
+// PC, El Minero Cede Y Puedo Trabajar; Si No Hago Nada, Mina A Tope.
+// El Hilo De La Ventana Va Arriba ( Base 9 ) Para Que La Pantalla
+// Responda, Y La Web Y El Stratum En Base 6, Por Encima De Los
+// Mineros, Que Los Shares No Esperen. Esto Lo Cargo En Dinamico, Que
+// En Windows Viejos La Funcion No Existe, Y Si Falla Sigo Minando Igual.
+static void queWindowsNoMeFrene()
+{
+    // Lo Defino Yo Aqui Con Mis Nombres Para No Depender De Que El SDK Lo Traiga O No.
+    struct FrenosDeWindows
+    {
+        ULONG version;
+        ULONG controlMask;
+        ULONG stateMask;
+    };
+    const int ProcessPowerThrottlingMio = 4;
+    const ULONG VersionActual = 1;
+    const ULONG FrenoDeVelocidad = 0x1;
+
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    typedef BOOL(WINAPI * SetProcessInformationFn)(HANDLE, int, LPVOID, DWORD);
+    SetProcessInformationFn setInfo = k32 ? (SetProcessInformationFn)GetProcAddress(
+                                                k32, "SetProcessInformation")
+                                          : nullptr;
+    if (setInfo)
+    {
+        FrenosDeWindows frenos{};
+        frenos.version = VersionActual;
+        frenos.controlMask = FrenoDeVelocidad;
+        frenos.stateMask = 0; // Cero Quiere Decir Que Ese Freno No Me Lo Aplique A Mi
+        setInfo(GetCurrentProcess(), ProcessPowerThrottlingMio, &frenos, sizeof(frenos));
+    }
+    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
 {
+    queWindowsNoMeFrene();
+
     if (cmdLine && (strstr(cmdLine, "--selftest") || strstr(cmdLine, "--benchmark")))
     {
         if (AttachConsole(ATTACH_PARENT_PROCESS) || AllocConsole())
@@ -805,8 +1326,29 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
         return strstr(cmdLine, "--benchmark") ? runBenchmark() : runSelfTest();
     }
 
+    // Una Sola Instancia, Que Dos Mineros Solo Se Pelean Por La CPU. Si El
+    // Mutex Ya Existe, Ya Estoy Abierto. El Benchmark Y El Selftest Van
+    // Antes De Esto, Asi Que Esos Si Funcionan Con El Minero Abierto.
+    g_traemeMsg = RegisterWindowMessageA("M8AXNerdMinerPC-TraemeAlFrente");
+    g_mutexInstancia = CreateMutexA(nullptr, TRUE, "M8AXNerdMinerPC-UnaInstancia");
+    if (g_mutexInstancia && GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        MessageBoxW(nullptr,
+                    L"¿Qué Quieres, Minar El Doble De Velocidad? No Se Puede, "
+                    L"Solo Se Permite Una Instancia.",
+                    L"M8AX NerdMiner PC", MB_OK | MB_ICONINFORMATION);
+        // Y Al Aceptar, Traigo Al Frente El Que Ya Esta Abierto, Este Donde Este.
+        HWND yaAbierto = FindWindowA("M8AXNerdMinerPC", nullptr);
+        if (yaAbierto && g_traemeMsg)
+            PostMessageA(yaAbierto, g_traemeMsg, 0, 0);
+        return 0;
+    }
+
     std::string dir = exeDir();
     g_cfg = loadConfig(dir + "\\config.ini");
+    g_horario = g_cfg.horario == 2   ? "dia"
+                : g_cfg.horario == 3 ? "noche"
+                                     : "siempre";
     g_auto = g_cfg.autoScreen;
     g_state.autoMode = g_auto;
     g_state.telegramMinutes = g_cfg.telegramMinutes;
@@ -815,8 +1357,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
     g_state.log("M8AX - SSD (Disco) En " + sd.root());
     loadEmbeddedImages();
 
-    // Icono Propio, El Logo M8AX ( Recurso ICON 1 De assets.rc, El Mismo Que Se Ve En El Explorador ).
-    // El Grande Para Ventana Y Alt+Tab, El Pequeno Para Titulo, Barra De Tareas Y Bandeja.
     g_iconBig = (HICON)LoadImageA(hInstance, MAKEINTRESOURCEA(1),
                                   IMAGE_ICON, 32, 32,
                                   LR_DEFAULTCOLOR | LR_SHARED);
@@ -827,9 +1367,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
 
     WNDCLASSEXA wc{};
     wc.cbSize = sizeof(wc);
-    // CS_HREDRAW/VREDRAW: Al Cambiar El Tamano Se Pide El WM_PAINT Entero, Que Vuelca El Doble Buffer.
-    // Sin Borrado Previo: WM_ERASEBKGND Devuelve 1 Y La Clase No Lleva Brocha De Fondo, Para Que Nunca
-    // Se Vea Un Borrado Antes Del Frame Compuesto.
+    // Al Cambiar El Tamano, Windows Pide Repintar Entero Y Pego Mi Doble
+    // Buffer. Sin Borrar Antes, Que Si No Se Ve El Flash.
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = wndProc;
     wc.hInstance = hInstance;
@@ -840,8 +1379,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
     wc.hbrBackground = nullptr;
     RegisterClassExA(&wc);
 
-    // DPI: Que Windows No Reescale La Ventana Con Borrosidad En Pantallas Con Escala Mayor Del 100%. Se
-    // Carga En Dinamico, Que En Windows Viejos Esto No Existe.
+    // Que Windows No Me Reescale La Ventana Borrosa En Pantallas Con
+    // Escala Mayor Del 100%. Lo Cargo En Dinamico, Que En Windows Viejos
+    // Esto No Existe.
     {
         HMODULE u32 = GetModuleHandleA("user32.dll");
         typedef BOOL(WINAPI * SetCtxFn)(HANDLE);
@@ -849,7 +1389,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
                                     u32, "SetProcessDpiAwarenessContext")
                               : nullptr;
         if (setCtx)
-            setCtx((HANDLE)-4); // PER_MONITOR_AWARE_V2
+            setCtx((HANDLE)-4);
         else
             SetProcessDPIAware();
     }
@@ -864,9 +1404,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
         mult = 2;
     if (mult > 6)
         mult = 6;
-    // El Titulo Entero De Primeras, Sin Los Puntitos: Se Mide Con La Fuente De Titulo De Windows Y Se
-    // Suman Icono Y Botones. Si El Multiplo Entero Se Queda Corto ( Pantalla Con Escala Alta ), La
-    // Ventana Nace Mas Ancha Manteniendo El 4:3 Del Cliente, Sin Salirse Del Area De Trabajo.
+    // Mido El Titulo Con La Fuente De Windows Y Sumo Icono Y Botones, Para
+    // Que Se Vea Entero Sin Puntitos. Si Con Eso La Ventana Se Queda
+    // Corta, La Hago Mas Ancha Manteniendo El 4:3, Sin Salirme De La
+    // Pantalla.
     const char *titulo =
         "M8AX NerdMiner PC - F11 Pantalla Completa, Flechas Cambian Pantalla, A Modo Auto 1 Min";
     int anchoTitulo = 0;
@@ -907,18 +1448,52 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
         clienteW = clienteH * FB_W / FB_H;
     }
     RECT wr{0, 0, clienteW, clienteH};
-    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
+    // TRUE: Mi Barra De Menu Come Su Alto Arriba, Y El Cliente Sigue
+    // En 4:3 Como Siempre. Si Con Marco Y Menu La Ventana Se Sale
+    // Del Area De Trabajo, El Cliente Encoge Un Pelo Manteniendo
+    // El 4:3, Que En Pantallas Pequenas No Hay Mas Sitio.
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, TRUE);
+    int marcoW = (wr.right - wr.left) - clienteW;
+    int marcoH = (wr.bottom - wr.top) - clienteH;
+    if (clienteW + marcoW > maxW)
+    {
+        clienteW = std::max(FB_W, maxW - marcoW);
+        clienteH = clienteW * FB_H / FB_W;
+    }
+    if (clienteH + marcoH > maxH)
+    {
+        clienteH = std::max(FB_H, maxH - marcoH);
+        clienteW = clienteH * FB_W / FB_H;
+    }
+    wr = RECT{0, 0, clienteW, clienteH};
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, TRUE);
     int winW = wr.right - wr.left, winH = wr.bottom - wr.top;
-    // Al Abrir, Centrada En El Area De Trabajo Del Monitor Principal ( Wa Ya Viene En Pixeles Reales
-    // Con El DPI De Arriba ). Solo Al Crearla: Si Luego La Mueves O La Estiras, Se Queda Donde La
-    // Dejes.
+    // Al Abrir, Centrada En El Monitor Principal. Solo Al Crearla: Si
+    // Luego La Mueves O La Estiras, Se Queda Donde La Dejes.
     int winX = int(wa.left) + std::max(0, (int(wa.right - wa.left) - winW) / 2);
     int winY = int(wa.top) + std::max(0, (int(wa.bottom - wa.top) - winH) / 2);
+    // Mi Revoloteo De Arranque: Solo Si La Ventana Nace Normal. Si
+    // Windows Me Pide Nacer Minimizado, Maximizado U Oculto, Caso A
+    // Windows Y Nazco Como Siempre, Centrado.
+    g_animWa = wa;
+    g_animClienteW = clienteW;
+    g_animClienteH = clienteH;
+    g_animFinalX = winX;
+    g_animFinalY = winY;
+    g_animFinalW = winW;
+    g_animFinalH = winH;
+    g_animActiva = cmdShow == SW_SHOWNORMAL || cmdShow == SW_SHOW ||
+                   cmdShow == SW_SHOWNA || cmdShow == SW_SHOWNOACTIVATE;
+    RECT nacimiento{winX, winY, winX + winW, winY + winH};
+    if (g_animActiva)
+        nacimiento = rectAnimacion(0.0);
     HWND hwnd = CreateWindowA(
         wc.lpszClassName,
         titulo,
-        WS_OVERLAPPEDWINDOW, winX, winY, winW, winH,
-        nullptr, nullptr, hInstance, nullptr);
+        WS_OVERLAPPEDWINDOW, nacimiento.left, nacimiento.top,
+        nacimiento.right - nacimiento.left,
+        nacimiento.bottom - nacimiento.top,
+        nullptr, creaBarraMenu(), hInstance, nullptr);
     if (!hwnd)
         return 1;
     if (!g_gfx.init(hwnd))
@@ -927,7 +1502,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
         SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_iconBig);
     if (g_iconSmall)
         SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_iconSmall);
+    if (g_animActiva)
+        ensureBackBuffer(hwnd, clienteW, clienteH);
     ShowWindow(hwnd, cmdShow);
+    g_animInicio = GetTickCount64();
     UpdateWindow(hwnd);
 
     StratumMiner miner(g_cfg);
@@ -938,6 +1516,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
     miner.setConsoleSink([](const std::string &l)
                          { g_state.log(l); });
     miner.start();
+    aplicaHorario();
     net.start();
     web.start();
     g_state.log(std::string("M8AX - Minero PC Arrancado - Motor SHA ") + miner.engineName());
@@ -959,11 +1538,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
             break;
         auto now = std::chrono::steady_clock::now();
         double dt = std::chrono::duration<double>(now - lastFrame).count();
-        // Yo Ajusto Los fps De Dibujo Al Tamano: En Ventana Normal 30,
-        // En Pantalla Muy Grande 20 O 15, Y Oculta O En La Bandeja Ni
-        // Dibujo, Solo Miro LEDs, Pitidos Y Modo Auto 4 Veces Por
-        // Segundo. Minar Va Igual Siempre: Esto Solo Es Dibujar, Y La
-        // CPU Que No Gasto En Dibujar Es Para El Minero.
+        // Dibujo A Los fps Que Toca Segun El Tamano: 30 En Ventana Normal, 20
+        // O 15 En Pantalla Muy Grande, Y Oculta O En La Bandeja No Dibujo
+        // Nada, Solo Miro LEDs, Pitidos Y Modo Auto 4 Veces Por Segundo.
+        // Minar Va Igual Siempre, Esto Solo Es Dibujar.
         bool oculto = g_inTray || IsIconic(hwnd) || !IsWindowVisible(hwnd);
         double intervalo = 1.0 / 30.0;
         if (oculto)
@@ -979,16 +1557,55 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
                 intervalo = 1.0 / 15.0;
             else if (area > int64_t(1920) * 1200)
                 intervalo = 1.0 / 20.0;
+            // Las Pantallas Quietas ( Precio, Reloj, Tiempo, Luna, Noticias... )
+            // Cambian Una Vez Por Segundo Como Mucho. Dibujarlas 30 Veces
+            // Era Gastar CPU Para Ver Lo Mismo: A 15 Se Ven Igual Y Esa
+            // CPU Mina. Los Juegos Y Las Animaciones Siguen A 30, Que Ahi
+            // Si Se Nota.
+            static const bool pantallaQuieta[50] = {
+                false, true, true, true, false, true, true, false, false, false,
+                false, true, true, true, false, true, true, true, false, false,
+                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, true, true, false, true, false};
+            if (g_screen >= 0 && g_screen < 50 && pantallaQuieta[g_screen] &&
+                intervalo < 1.0 / 15.0)
+                intervalo = 1.0 / 15.0;
         }
+        // Revoloteando, A 60 fps Aunque La Pantalla Sea Quieta: El
+        // Movimiento Manda, Que A 15 Iria A Saltos. Son Dos Segundos.
+        if (g_animActiva && !oculto)
+            intervalo = 1.0 / 60.0;
         if (dt < intervalo)
         {
-            Sleep(2);
+            Sleep(g_animActiva ? 1 : 2);
             continue;
         }
         lastFrame = now;
+        if (g_cierreActiva)
+        {
+            pasoCierre(hwnd);
+        }
+        else if (g_animActiva)
+        {
+            if (oculto)
+                terminaAnimacion(hwnd, true);
+            else
+                pasoAnimacion(hwnd);
+        }
+        // Mi Horario Se Mira Cada Dos Segundos: Al Entrar En Horario
+        // Reanuda Solo Y Al Salir Para, Sin Tocar Nada Mas.
+        {
+            static ULONGLONG ultimoHorario = 0;
+            ULONGLONG ahoraMs = GetTickCount64();
+            if (ahoraMs - ultimoHorario >= 2000)
+            {
+                ultimoHorario = ahoraMs;
+                aplicaHorario();
+            }
+        }
         double timeSec = std::chrono::duration<double>(now - start).count();
 
-        // La Web Puede Cambiar De Pantalla Y El Modo Auto
         if (g_state.screen.load() != g_screen)
         {
             g_screen = g_state.screen.load();
@@ -1001,21 +1618,26 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
             if (g_autoTimer >= 60.0)
                 nextScreen(1);
         }
-        // Pitidos: A La Hora En Punto, A Y Media Y Si Mino Un Bloque ( "Pi Pi Pi" Cada 30 s Hasta
-        // Hacer Clic, Como En Mi Firmware ). Fuera El SOS ( La Pantalla 49 Ya Solo Dibuja Los
-        // Cuadros ), Telegram, Los Juegos Y Los Shares. El Unico Beep Es El De Abajo, Y Con
-        // Sonido = 0 En config.ini No Suena Nada De Nada.
+        // Pitidos: A La Hora En Punto, A Y Media Y Si Mino Un Bloque ( Pi Pi
+        // Pi Cada 30 s Hasta Hacer Clic ), Como En Mi Firmware. Nada Mas:
+        // Ni SOS, Ni Telegram, Ni Juegos, Ni Shares. Y Con sonido = 0 En
+        // El config.ini, Silencio Total.
 
-        // LEDs Virtuales RGB Y Pulsos De Hora Y Media Hora, Como La CYD
         {
             LedClock lc;
             lc.nowMs = (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                            now - start)
                            .count();
             lc.epochSec = nowEpoch();
-            std::time_t t = (std::time_t)lc.epochSec;
-            std::tm tmv{};
-            localtime_s(&tmv, &t);
+            static int64_t epochCache = -1;
+            static std::tm tmvCache{};
+            if (lc.epochSec != epochCache)
+            {
+                epochCache = lc.epochSec;
+                std::time_t t = (std::time_t)lc.epochSec;
+                localtime_s(&tmvCache, &t);
+            }
+            std::tm tmv = tmvCache;
             lc.hour = tmv.tm_hour;
             lc.minute = tmv.tm_min;
             lc.second = tmv.tm_sec;
@@ -1036,9 +1658,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
 
         if (oculto)
         {
-            // Oculta O En La Bandeja No Dibujo Nada, Que Esa CPU Es Para Minar. Minero, Web,
-            // LEDs, Pitidos Y Cambio Automatico De Pantalla Siguen Como Si Nada; Solo Se Refresca El
-            // Hashrate Del Tooltip Del Icono Si Esta En La Bandeja.
             g_input.clicked = false;
             g_input.typed = 0;
             g_input.backspace = false;
@@ -1051,10 +1670,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
         }
     }
 
-    web.stop();
-    net.stop();
+    // Al Cerrar, Primero Dejo De Minar. Si Espero A La Web Y A Los Datos
+    // Con Los Hilos A Tope, El PC Se Queda Tieso Y El Raton Con El Reloj
+    // Como 10 Segundos, Que Ya Me Pasaba. El Hilo De Datos Puede Estar En
+    // Plena Cadena De Peticiones Y Su stop() Espera A Que Acabe Toda,
+    // Asi Que No Espero Ni A Ese Ni A La Web: El Minero Para Limpio Y
+    // Windows Cierra Los Sockets Que Queden Al Salir. Cerrar Es Al Momento.
     miner.stop();
     releaseBackBuffer();
     g_gfx.shutdown();
-    return 0;
+    ExitProcess(0);
 }

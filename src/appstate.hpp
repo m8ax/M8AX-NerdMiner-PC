@@ -1,5 +1,4 @@
-// M8AX - Estado Compartido Entre Ventana, Servidor Web Y Servicios. En El PC Hace Lo Que En El Firmware
-// Hacen Las Variables Globales Que Comparten Web Y Pantallas.
+// M8AX - Lo Que Comparten La Ventana, La Web Y Los Servicios
 #pragma once
 #include <atomic>
 #include <chrono>
@@ -16,7 +15,7 @@ namespace m8ax
     struct AppState
     {
         std::atomic<int> screen{0};
-        std::atomic<bool> autoMode{false};     // Modo Auto
+        std::atomic<bool> autoMode{false};
         std::atomic<int> telegramMinutes{120}; // De 5 A 1440
         std::atomic<bool> telegramIntervalChanged{false};
         std::atomic<bool> screenOn{true};        // POST /l
@@ -24,9 +23,8 @@ namespace m8ax
         std::atomic<bool> ledsOff{false};        // POST /led, El Indicador En PC
         std::atomic<int> nightMode{0};           // POST /n: 0 No, 1 Al 25%, 2 Apagada
         std::atomic<int> brightness{255};        // POST /b: De 10 A 255
-        // Cartelito «Modo Auto On/Off» En El Medio Al Pulsar A O Cambiar El Modo Auto Desde La Web: Si No,
-        // Pulsas Y No Sabes Si Ha Entrado. Dura 1,5 s Y Se Guarda Hasta Cuando ( Reloj Monotono, Que
-        // No Salta Si Windows Ajusta La Hora ) Y Que Valor Hay Que Ensenar.
+        // Cartelito Modo Auto 1,5 s Al Pulsarlo, Que Si No No Sabes Si Ha Entrado.
+        // Reloj Monotono, Que No Salta Si Windows Ajusta La Hora.
         std::atomic<int64_t> autoCartelHastaMs{0};
         std::atomic<bool> autoCartelOn{false};
         void avisaModoAuto(bool on)
@@ -45,10 +43,7 @@ namespace m8ax
                        .count() < autoCartelHastaMs.load();
         }
 
-        // RAM Del PC En MB, Para La Pantalla 1 Donde El Firmware Ponia El Heap Del ESP32 ( "Heap ---/---KB"
-        // ): Libre O Disponible, Y Total. La Actualiza NetDataService Al Arrancar Y Cada 10 s Mas O Menos
-        // Con GlobalMemoryStatusEx En Windows ( Respaldo Linux En netdata.cpp ). 0 = Aun Sin Leer. La
-        // Pantalla 1 La Lee Como c.state->ramLibreMB.load() Y c.state->ramTotalMB.load().
+        // RAM En MB Para La Pantalla 1, Donde En Mi Firmware Va El Heap. 0 = Aun Sin Leer.
         std::atomic<uint64_t> ramLibreMB{0};
         std::atomic<uint64_t> ramTotalMB{0};
 
@@ -61,13 +56,11 @@ namespace m8ax
         int msgPrevScreen = -1;
         bool msgPrevAuto = false;
 
-        // Consola Web ( /consola Y /c ): Registro Circular De Eventos
         std::mutex consoleMutex;
         std::string consoleLog;
         uint64_t consolePos = 0; // Bytes Totales Escritos
         void log(const std::string &line)
         {
-            // Marca De Hora, Para Que La Consola Web Se Lea Como Un Registro Y No Como Un Churro.
             char ts[16] = "";
             std::time_t t = std::time(nullptr);
             std::tm tm{};
@@ -88,11 +81,8 @@ namespace m8ax
         }
     };
 
-    // RAM Libre O Disponible Y Total Del PC En MB ( 0 Si No Se Puede Leer ). Windows: GlobalMemoryStatusEx
-    // ( ullAvailPhys/ullTotalPhys ). Linux: MemAvailable/MemTotal De /proc/meminfo, Con Sysinfo() De
-    // Respaldo. Estan En netdata.cpp; Las Usa NetDataService Para Rellenar AppState::ramLibreMB/ramTotalMB
-    // Y El Selftest Para Comprobarlas.
+    // RAM En MB, 0 Si No La Puedo Leer. Estan En netdata.cpp.
     uint64_t leerRamLibreMB();
     uint64_t leerRamTotalMB();
 
-} // Fin De Namespace M8ax
+}

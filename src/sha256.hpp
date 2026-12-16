@@ -1,4 +1,4 @@
-// M8AX - SHA-256 Optimizado Con Midstate ( Dominio Publico, Implementacion Propia )
+// M8AX - SHA-256 Con Midstate. Lo Escribi Yo, Dominio Publico.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -20,7 +20,6 @@ namespace m8ax
                  0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u}};
     }
 
-    // Comprime Un Bloque De 64 Bytes ( Big-Endian ) Sobre El Estado.
     static inline void sha256Compress(Sha256State &s, const uint8_t *block)
     {
         static const uint32_t K[64] = {
@@ -113,8 +112,7 @@ namespace m8ax
         sha256(tmp, 32, out);
     }
 
-    // Minado: Cabecera De 80 Bytes. Se Precalcula El Midstate ( Primer Bloque ) Y El Segundo Bloque Con Su
-    // Padding; Por Nonce Solo Quedan 2 Compresiones.
+    // Precalculo Midstate Y Segundo Bloque: Por Nonce Solo Quedan 2 Compresiones.
     struct MinerJobCore
     {
         Sha256State midstate;
@@ -156,22 +154,18 @@ namespace m8ax
         stateToBytes(s2, out);
     }
 
-    // Dificultad De Un Hash ( Interno, Little-Endian Como En La Cabecera Bitcoin ). Target Diff1 =
-    // 0x00000000FFFF0000... ; Se Usa Long Double Con Los 64 Bits Altos.
+    // Dificultad Del Hash, Que Va Al Reves: Hash[31] Es El Byte Alto. Uso Los 64 Altos.
     static inline long double hashDifficulty(const uint8_t hash[32])
     {
-        // Valor Big-Endian Del Hash Interpretado Al Reves: Hash[31] Es El Byte Alto.
         uint64_t top = 0;
         for (int i = 0; i < 8; i++)
             top = (top << 8) | hash[31 - i];
         if (top == 0)
             return 1e30L;
-        // Diff1 En La Misma Escala: 0x00000000FFFF0000 << 192, O Sea top_diff1 = 0x00000000FFFF0000
         const long double diff1top = (long double)0x00000000FFFF0000ULL;
         return diff1top / (long double)top;
     }
 
-    // Cumple El Hash La Dificultad Que Pide La Pool?
     static inline bool hashMeetsDifficulty(const uint8_t hash[32], double difficulty)
     {
         if (difficulty >= 1.0 && (hash[31] | hash[30] | hash[29] | hash[28]) != 0)
@@ -196,5 +190,4 @@ namespace m8ax
             top = (top << 8) | hash[31 - i];
         return top;
     }
-
-} // Fin De Namespace M8ax
+}

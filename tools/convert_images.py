@@ -1,28 +1,15 @@
 #!/usr/bin/env python3
 """
-M8AX NerdMiner PC - Conversor De imagenes Del Firmware A Binario Embebido.
+M8AX - Paso Mis Arrays RGB565 Del Firmware A src/assets/m8ax_images.bin
+Y Su Manifiesto. El .Bin Va Embebido En El .exe, Sin Ficheros Sueltos.
 
-Leo Mis Arrays RGB565 Originales:
-    src/media/images_320_170.h        (12 imagenes De 320x170)
-    src/media/images_bottom_320_70.h  (2 imagenes De 320x70)
-Y Genera:
-    src/assets/m8ax_images.bin        (RGB565 Little-endian, Concatenado)
-    src/assets/images_manifest.hpp    (Enum + offsets/tamanos)
-
-Uso:
-    python tools/convert_images.py [ruta_a_la_carpeta_media]
-
-Si No Se Pasa Ruta, Busca ../../analysis/src_0_72o9/src/media (El Arbol
-De Trabajo Donde Extraje Mi ZIP) Y Luego ./media.
-El .Bin Se Embebe En El .exe Como Recurso De Windows (Ver Assets.rc),
-Asi Que El Ejecutable Final No Necesita Ficheros Sueltos.
+Uso: python tools/convert_images.py [ruta_a_la_carpeta_media]
 """
 import os
 import re
 import struct
 import sys
 
-# nombre en el array C -> (ancho, alto, nombre en el enum C++)
 WANTED = [
     ("images_320_170.h", [
         ("initScreen", 320, 170, "Init"),
@@ -94,9 +81,7 @@ def main():
                 print(f"ERROR: {c_name} tiene {len(values)} pixeles, esperaba {w*h}")
                 return 1
             offset = len(blob)
-            # RGB565 tal cual esta en el array (verificado: sin swap de bytes
-            # los colores salen correctos; el setSwapBytes(true) de TFT_eSPI
-            # solo compensa el orden de bytes del bus SPI).
+            # RGB565 Tal Cual, Sin Swap De Bytes. Lo Comprobe, Los Colores Salen Bien.
             blob += struct.pack("<%dH" % len(values), *values)
             entries.append((enum_name, c_name, filename, w, h, offset))
             print(f"  {c_name:22s} {w}x{h}  offset {offset}")

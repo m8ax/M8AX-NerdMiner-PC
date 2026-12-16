@@ -1,12 +1,9 @@
-// M8AX - Pantallas 10 A 19, Calcadas De Mi Firmware
-// ( Esp23_2432s028r.cpp: RelojDeNumeros, M8axScreen7, M8axScreen1,
-// M8axScreen2, MegaNerd, M8axScreen5, M8axScreen6, Precios, Banner,
-// Primos ). Textos, Posiciones, Colores RGB565 Y Tamanos Copiados Del
-// Original, Que Para Inventar Ya Esta La CYD.
-// Fuente TFT Font1: textSize 1=8px, 2=16px, 3=24px, 5=40px ( Render
-// GDI ). Se Redibuja Todo En Cada Frame; El Estado Static Guarda Lo
-// Que En Mi Firmware Solo Se Repintaba De Vez En Cuando ( Noticias,
-// Frase, Calendario, Banner, Primos, Tendencia De Precios ).
+// M8AX - Pantallas 10 A 19, Como En Mi Firmware ( Esp23_2432s028r.cpp:
+// RelojDeNumeros, M8axScreen7, M8axScreen1, M8axScreen2, MegaNerd,
+// M8axScreen5, M8axScreen6, Precios, Banner, Primos ).
+// Font1: Tam1=8px, Tam2=16px, Tam3=24px, Tam5=40px. Aqui Se Redibuja
+// Todo Cada Frame; Lo Que En La CYD Se Repintaba De Vez En Cuando Va En
+// Static ( Noticias, Frase, Calendario, Banner, Primos, Tendencia ).
 #include "screens_common.hpp"
 #include <algorithm>
 #include <cstdarg>
@@ -22,7 +19,6 @@ namespace m8ax
     namespace
     {
 
-        // ---- M8AX - Los Colores TFT_eSPI De Siempre ( RGB565 ) ----
         constexpr uint16_t TFT_BLACK = 0x0000, TFT_WHITE = 0xFFFF, TFT_RED = 0xF800,
                            TFT_GREEN = 0x07E0, TFT_BLUE = 0x001F, TFT_YELLOW = 0xFFE0,
                            TFT_CYAN = 0x07FF, TFT_MAGENTA = 0xF81F, TFT_ORANGE = 0xFDA0,
@@ -30,15 +26,13 @@ namespace m8ax
                            TFT_VIOLET = 0x915C, TFT_SKYBLUE = 0x867D, TFT_GOLD = 0xFEA0,
                            TFT_LIGHTGREY = 0xD69A, TFT_SILVER = 0xC618,
                            TFT_DARKCYAN = 0x03EF, TFT_TRANSPARENT = 0x0120;
-        // Colors[] De Mi Firmware
         constexpr uint16_t COLORS[15] = {TFT_WHITE, TFT_RED, TFT_GREEN, TFT_BLUE,
                                          TFT_YELLOW, TFT_CYAN, TFT_MAGENTA, TFT_ORANGE,
                                          TFT_GREENYELLOW, TFT_PINK, TFT_VIOLET,
                                          TFT_SKYBLUE, 0x04FF, TFT_GOLD, 0xF810};
 
-        // Aleatorio Tipo esp_random(): En Mi Firmware Cada Llamada ( ~1/s )
-        // Sortea Colores Nuevos. Aqui La Semilla Cambia Cada Segundo, Que A
-        // Velocidad De Frame Eso Seria Una Discoteca.
+        // Aleatorio Tipo esp_random(): La Semilla Cambia Cada Segundo. Si Cambia
+        // Cada Frame, Los Colores Parpadean Sin Parar.
         struct Rng
         {
             uint32_t s;
@@ -70,11 +64,9 @@ namespace m8ax
         {
             c.gfx.text(x, y, s, 8 * t, c565(col), align);
         }
-        // tft.print Partiendo Las Lineas Al Llegar Al Borde Derecho. En El PC
-        // Se Mide El Ancho Real De La Fuente ( Mas Estrecha Que La Font1 ): El
-        // Texto Cabe En Menos Lineas Y No Se Sale, Que Es Lo Que Pedi Yo Para
-        // frases/noticias/cita. Parte Por Palabras Si Puede, Que Cortar Una
-        // Palabra Por La Mitad Queda Fatal.
+        // tft.print Parte Las Lineas Al Llegar Al Borde. En PC Mido El Ancho Real
+        // De La Fuente, Que Es Mas Estrecha Que Font1: Cabe En Menos Lineas Y No
+        // Se Sale. Parte Por Palabras, Que Cortar Una Palabra Queda Fatal.
         void txtWrap(ScreenContext &c, int x, int y, const std::string &s, int t,
                      uint16_t col)
         {
@@ -171,7 +163,6 @@ namespace m8ax
             }
             return s;
         }
-        // M8Barra3() / M8BarraR() De Mi Firmware, Tal Cual, Sin Tocar
         void barra3(ScreenContext &c, int x, int y, int total, int llena,
                     uint16_t pista, uint16_t color)
         {
@@ -191,10 +182,9 @@ namespace m8ax
             if (w - llena > 0)
                 c.gfx.fillRect(x + llena, y, w - llena, h, c565(pista));
         }
-        // % Iluminado De La Luna. Mi Firmware Usa Meeus Completo ( Tablas De
-        // 60 Terminos ); Aqui Va La Longitud Media + Terminos Principales,
-        // Suficiente Para El Mismo Dibujo Y Un % Muy Cercano. El 3er Decimal
-        // Puede Variar, Y A Nadie Le Va La Vida En El.
+        // % Iluminado De La Luna. Mi Firmware Usa Meeus Completo ( 60 Terminos );
+        // Aqui Longitud Media + Terminos Principales. El Dibujo Sale Igual Y El %
+        // Casi. El 3er Decimal Puede Variar.
         double lunaPorcentaje()
         {
             double jd = double(std::time(nullptr)) / 86400.0 + 2440587.5;
@@ -269,9 +259,6 @@ namespace m8ax
             return r;
         }
 
-        // Tope Fijo De Escala, Como Pedi Yo: Barras Y Aguja De Hashrate
-        // Siempre De 0 A 500 MH/s, Sin Adaptarse Al PC. Si Se Pasa, A Tope, Y
-        // El Numero Pone El Hashrate Real.
         double hashFrac500(ScreenContext &c)
         {
             return std::clamp(c.stats.hashrate.load() / 500000000.0, 0.0, 1.0);
@@ -281,11 +268,9 @@ namespace m8ax
         void scr10(ScreenContext &c)
         {
             auto tm = scr::localNow();
-            // ImagenM8AX No Lleva KH/s Impreso ( Comprobado Sobre El Asset
-            // 320x170: Solo El BITCOIN/M8AX Del Dibujo ). El Hashrate De Abajo
-            // Es Texto Con Unidad Adaptativa Sobre La Imagen Repintada Cada
-            // Frame, Asi Que No Hay KH/s Que Tapar Ni Resto Que Se Vea.
-            // Una Pantalla Menos Dando Guerra.
+            // ImagenM8AX No Lleva KH/s Impreso ( Mirado En El Asset 320x170 ). El
+            // Hashrate De Abajo Es Texto Sobre La Imagen, Asi Que No Hay Nada Que
+            // Tapar.
             drawImage(c.gfx, Img::ImagenM8AX, 0, 0);
             scr::bottomBar(c);
             Rng rng = rngSecond(c, 10);
@@ -297,9 +282,8 @@ namespace m8ax
             palabra(133, 2, tm.tm_hour % 10);
             palabra(3, 77, tm.tm_min / 10);
             palabra(133, 77, tm.tm_min % 10);
-            // Segundos 20 px Mas Arriba ( Y=148 -> 128 ) Y En Letra Grande
-            // Tam32, Como Pedi Yo. textFit A 118 px Para Que "CUATRO" No Pise
-            // La Columna De La Derecha ( x=250 ), Que Lo Pisaba
+            // Segundos 20 px Mas Arriba ( Y=148 -> 128 ), Tam32. textFit A 118 px Para
+            // Que "CUATRO" No Pise La Columna De La Derecha ( x=250 ).
             c.gfx.textFit(3, 128, digitoEscrito(tm.tm_sec / 10), 32,
                           c565(rng.color()), 0, 118);
             c.gfx.textFit(133, 128, digitoEscrito(tm.tm_sec % 10), 32,
@@ -313,9 +297,8 @@ namespace m8ax
             txt(c, 250, 72, valids > 0 ? "ERES RICO" : "NO RICO", 1, rng.color());
             txt(c, 250, 93, "V.BLOCKS", 1, rng.color());
             txt(c, 260, 109, fmt("%llu", (unsigned long long)valids), 5, rng.color());
-            // Sin "T ---G" Bajo El 0 De Valid Blocks: En El PC No Hay
-            // Temperatura Del ESP32 Y Ese Hueco No Pintaba Nada.
-            // Barra De Hashrate Con El Tope Fijo De 500 MH/s
+            // Sin "T ---G" Bajo El 0 De Valid Blocks: En PC No Hay Temperatura Del
+            // ESP32. Barra De Hashrate Con Escala Fija 0..500 MH/s.
             std::string escala = "500 MH/s";
             txt(c, 5, 50, "0 " + escala.substr(escala.find(' ') + 1) + " ", 1,
                 rng.color());
@@ -331,10 +314,9 @@ namespace m8ax
         }
 
         // ================= M8AX - QR Version 3, ECC L ( dibujaQR ) =================
-        // Mi Firmware Usa La Libreria Qrcode ( Ricmoo ) Con Version 3 Y ECC
-        // Bajo: 29x29 Modulos, Bloque De 98/29=3 px. Aqui Se Genera El Mismo
-        // QR ( Modo Byte ) Eligiendo La Mascara Por Penalizacion Estandar,
-        // Como Manda La Norma. Que Se Pueda Escanear, Que Es Para Lo Que Esta.
+        // Mi Firmware Usa La Libreria Qrcode ( Ricmoo ), Version 3 Y ECC Bajo:
+        // 29x29 Modulos, Bloque De 98/29=3 px. Aqui Genero El Mismo QR ( Modo
+        // Byte ) Y Elijo La Mascara Por Penalizacion, Como Manda La Norma.
         struct Qr
         {
             static constexpr int N = 29;
@@ -727,11 +709,9 @@ namespace m8ax
             dibujaQR(c, std::to_string(tm.tm_hour), 0, 0, 98, colorss[rng.below(6)]);
             dibujaQR(c, std::to_string(tm.tm_min), 115, 0, 98, colorss[rng.below(6)]);
             dibujaQR(c, std::to_string(tm.tm_sec), 228, 0, 98, colorss[rng.below(6)]);
-            // Los ":" En El Centro Entre Cada Dos QR Y A La Altura Del Centro
-            // De Los QR, Como Pedi Yo: Huecos x=87..115 ( Centro 101 ) Y
-            // x=202..228 ( Centro 215 ), QR Y=0..87 ( Centro 43; Con La Celda
-            // Segoe Tam40 El Glifo ":" Va ~Y=29..57 A Y=14, Centrado En 43 ).
-            // Antes x=100/215 Sin Centrar, Y=30, Y Se Notaba.
+            // Los ":" En El Centro Entre Cada Dos QR: Huecos x=87..115 ( Centro 101 )
+            // Y x=202..228 ( Centro 215 ), QR Y=0..87 ( Centro 43 ). Con Segoe Tam40,
+            // El Glifo ":" Va ~Y=29..57 A Y=14. Antes x=100/215, Y=30, Sin Centrar.
             txt(c, 101, 14, ":", 5, rng.color(), 1);
             // El Ultimo ":" Tambien Cambia De Color Como El Primero. El
             // Original Lo Dejaba En TFT_WHITE Y Quedaba Desparejado
@@ -880,9 +860,8 @@ namespace m8ax
             txt(c, 38, 27, porcTxt, 1, col);
             txt(c, 215, 5, "youtube.com/m8ax", 1, col);
             txt(c, 215, 15, "paypal.me/m8ax/5", 1, col);
-            // Hueco Libre De La Derecha. Dije "Pon Algo Que Se Te Ocurra" Y
-            // Ahi Van Los Datos Del Minero Que Faltaban En Esta Pantalla, A La
-            // Derecha Del Reloj ( Borde x=236 ) Sin Taparlo
+            // Hueco Libre De La Derecha: Ahi Pongo Los Datos Del Minero Que Faltaban,
+            // A La Derecha Del Reloj ( Borde x=236 ), Sin Taparlo.
             txt(c, 316, 42, "Shares 32-Bit", 1, col, 2);
             // Valores En El Mismo Color Aleatorio Compartido Que Las
             // Etiquetas. Ojo, Es En ESTA Pantalla, La Del Reloj Analogico, No
@@ -933,10 +912,8 @@ namespace m8ax
                 st.col = rng.color();
                 st.next = c.timeSec + 5;
             }
-            // Quote1 No Lleva KH/s Impreso ( Comprobado En El Asset ). El
-            // Hashrate Va En Texto Adaptativo Y En Vivo: Cachearlo Dejaba Un
-            // KH/s Viejo En Pantalla Hasta 5 s Despues De Pasar El PC A MH/s,
-            // Y Eso Despista
+            // Quote1 No Lleva KH/s Impreso. El Hashrate Va En Vivo: Si Lo Cacheo, Se
+            // Queda El KH/s Viejo Hasta 5 s Despues De Pasar A MH/s.
             drawImage(c.gfx, Img::Quote1, 0, 0);
             scr::bottomBar(c);
             const std::tm &tm = st.tm;
@@ -969,10 +946,9 @@ namespace m8ax
                 }
             }
             txt(c, 5, 145, std::string(nombreMes(mes)) + " " + std::to_string(anio), 3, st.col);
-            // Hueco Negro De La Derecha Bajo El Calendario. Dije "Pon Algo Que
-            // Falte" Y Ahi Van La Semana Del Ano Y El Dia Del Ano, Que El
-            // Original No Pone En Esta Pantalla. A La Derecha, Sin Pisar Los
-            // Digitos De La Hora ( x=290 ) Ni El Hashrate ( Y=158 )
+            // Hueco Negro Bajo El Calendario: Semana Del Ano Y Dia Del Ano, Que El
+            // Original No Pone Aqui. A La Derecha, Sin Pisar La Hora ( x=290 ) Ni El
+            // Hashrate ( Y=158 ).
             {
                 int semana = (tm.tm_yday - ((tm.tm_wday + 6) % 7) + 10) / 7;
                 if (semana < 1)
@@ -991,8 +967,8 @@ namespace m8ax
         }
 
         // ================= M8AX - 14 - MegaNerd =================
-        // dibujaAnalogKH(): Aguja Con Tope FIJO De 500 MH/s, Como Pedi Yo.
-        // Etiquetas Del Dial: 500/125/250/375 MH/s, Y No Se Mueven.
+        // dibujaAnalogKH(): Aguja Con Escala Fija 0..500 MH/s. Etiquetas Del
+        // Dial: 500/125/250/375 MH/s, Fijas.
         void analogKH(ScreenContext &c, double khs, Rng &rng, uint16_t &colorI)
         {
             const int centerX = 160, centerY = 85, radius = 60;
@@ -1033,9 +1009,8 @@ namespace m8ax
         void scr14(ScreenContext &c)
         {
             auto tm = scr::localNow();
-            // RelojLunar No Lleva KH/s Impreso ( Comprobado En El Asset: Solo
-            // El M8AX De La Luna ). Numero Y Unidad Del Dial Son Texto
-            // Adaptativo ( analogKH ) Sobre La Imagen Repintada Cada Frame
+            // RelojLunar No Lleva KH/s Impreso, Solo El M8AX De La Luna. Numero Y
+            // Unidad Del Dial Son Texto ( analogKH ) Sobre La Imagen.
             drawImage(c.gfx, Img::RelojLunar, 0, 0);
             scr::bottomBar(c);
             Rng rng = rngSecond(c, 14);
@@ -1047,7 +1022,6 @@ namespace m8ax
             colorI = rng.color();
             txt(c, 4, 144, "Factorizacion Nerd", 1, colorI);
             uint64_t valids = c.stats.valids.load();
-            // Sin Temperatura Ni Grados: En El PC No Hay Sensor Del ESP32
             txt(c, 2, 6,
                 horaStr(tm) + " - " + fechaStr(tm) + " - " + scr::hashOrig(c) + " " +
                     scr::hashUnit(c) + " -" + (valids == 0 ? " NO RICO" : " SI RICO"),
@@ -1072,10 +1046,9 @@ namespace m8ax
             valor(230, 50, fmt("%8.6f", (hashRa * 1000) * 5300 / 1000000));
             etiqueta(230, 65, "TOPS");
             valor(230, 75, fmt("%8.6f", (hashRa * 1000) * 5300 / 1e12));
-            // Datos Del Minero Que Faltaban, A La Derecha Del Todo. En x=193
-            // Tapaban Medio Reloj; El Dial Llega A x=220, Asi Que Todo Va
-            // Alineado A La Derecha En x=316 Y Empieza Hacia x=232, Fuera Del
-            // Reloj, Que Es Donde Tiene Que Estar
+            // Datos Del Minero A La Derecha Del Todo, Alineados En x=316. En x=193
+            // Tapaban Medio Reloj; El Dial Llega A x=220 Y Asi Empiezan Hacia
+            // x=232, Fuera Del Reloj.
             txt(c, 316, 86, "... DATOS NERD III ...", 1, colorI, 2);
             txt(c, 316, 98, "Shares 32-Bit", 1, colorI, 2);
             // En La Aguja Los Valores Van En BLANCO, Como Estaban. El Color
@@ -1084,7 +1057,6 @@ namespace m8ax
             txt(c, 316, 107, fmt("%llu", (unsigned long long)c.stats.shares32bit.load()), 1, TFT_WHITE, 2);
             txt(c, 316, 116, "Validos", 1, colorI, 2);
             txt(c, 316, 125, fmt("%llu", (unsigned long long)valids), 1, TFT_WHITE, 2);
-            // Sin Bloque TEMPERATURA "---O", Que No Mide Nada
             txt(c, 208, 138, "HMS", 1, TFT_WHITE);
             txt(c, 153, 68, diaSemana3(tm), 1, colorI);
             barra3(c, 230, 147, 80, 80 * tm.tm_sec / 59, TFT_BLACK, TFT_WHITE);
@@ -1095,13 +1067,11 @@ namespace m8ax
         // ================= M8AX - 15 - M8axScreen5 (Noticias) =================
         void scr15(ScreenContext &c, bool entered)
         {
-            // obtenerNoticias() + cabecera/pie Solo Al Entrar Y Cada >60
-            // Llamadas, Como En Mi Firmware. Los Titulares Los Trae
-            // NetDataService::fetchNews() De Los 9 Feeds De Cointelegraph Que
-            // Tengo En El Firmware. Antes Habia Un Solo Feed De CoinDesk Sin
-            // Reintentos: Si Fallaba, News Quedaba Vacio Y Esta Pantalla Se
-            // Quedaba Fija En El Lema De Reserva De Abajo. Ahora Se Rotan De 5
-            // En 5 En Cada Refresco ( 61 s ).
+            // obtenerNoticias() + Cabecera/pie Solo Al Entrar Y Cada >60 Llamadas,
+            // Como En Mi Firmware. Los Titulares Vienen De Los 9 Feeds De
+            // Cointelegraph ( NetDataService::fetchNews() ). Antes Habia Un Solo Feed
+            // De CoinDesk Sin Reintentos Y Si Fallaba, News Se Quedaba Vacio. Ahora
+            // Rotan De 5 En 5 Cada 61 s.
             struct Estado
             {
                 double next = -1;
@@ -1139,10 +1109,8 @@ namespace m8ax
                 Rng rng(uint32_t(runSalt() ^ uint32_t(c.timeSec * 1000) ^ 15u));
                 st.col = rng.color();
                 uint64_t valids = c.stats.valids.load();
-                // La Cabecera Se Cachea 61 s Como En El Original, Pero El
-                // Hashrate NO. Si Se Cacheaba, Al Pasar El PC De KH/s A MH/s
-                // Esta Pantalla Seguia Poniendo El KH/s Viejo Hasta 61 s, Y Eso
-                // Es Mentir En Pantalla
+                // La Cabecera Se Cachea 61 s, El Hashrate No. Si Se Cachea, Al Pasar A
+                // MH/s Seguiria Poniendo El KH/s Viejo Hasta 61 s.
                 st.cabPre = horaStr(tm) + " - " + fechaStr(tm) + " - ";
                 // Sin Grados En Las Dos Pantallas Que Los Ponian ( Noticias Y
                 // Frases ), Que En El PC No Hay Sensor Que Valga
@@ -1163,11 +1131,10 @@ namespace m8ax
         // ================= M8AX - 16 - M8axScreen6 (Frases) =================
         void scr16(ScreenContext &c, bool entered)
         {
-            // getQuote() Pide La Frase A dummyjson.com ( Lo Hace
-            // NetDataService Y La Deja En data.quote ). El Lema De Reserva Con
-            // "ERROR..." Solo Sale Si De Verdad No Hay Cita, Como En Mi
-            // Firmware, No A La Primera De Cambio.
-            // displayQuote() + cabecera/pie Solo Al Entrar Y Cada >10 Llamadas.
+            // getQuote() Pide La Frase A dummyjson.com ( NetDataService, En
+            // data.quote ). El Lema Con "ERROR..." Solo Sale Si No Hay Cita, Como En
+            // Mi Firmware. displayQuote() + Cabecera/pie Al Entrar Y Cada >10
+            // Llamadas.
             struct Estado
             {
                 double next = -1;
@@ -1195,7 +1162,6 @@ namespace m8ax
                 // Igual Que En Noticias: Cabecera Cacheada 11 s Y Hashrate En
                 // Vivo, Para No Quedarse En El KH/s Viejo Al Pasar A MH/s
                 st.cabPre = horaStr(tm) + " - " + fechaStr(tm) + " - ";
-                // Sin Grados Aqui Tampoco, Igual Que En Noticias
                 st.cabPost = " -" +
                              std::string(valids == 0 ? " NO RICO" : " SI RICO");
                 st.pie = "M8AX-Frase Num-" + std::to_string(st.num);
@@ -1232,7 +1198,6 @@ namespace m8ax
                 if (precio[i] > 0)
                     ok = true;
             }
-            // La Tendencia De Mi Firmware: Contra El Precio Anterior Recibido
             static double prev[18] = {};
             static int tend[18] = {};
             for (int i = 0; i < 18; i++)
@@ -1263,11 +1228,9 @@ namespace m8ax
                 else if (tend[i] < 0)
                     c.gfx.fillTriangle(fx - 4, cy - 3, fx + 4, cy - 3, fx, cy + 4, c565(0xFC00));
             }
-            // Cabecera Subida Hasta Arriba, Como Pedi Yo: titulo/hashrate En
-            // Y=-2, Linea Separadora Y=16 Y Celdas Desde Y=18. La Hora Tam11
-            // Centrada En x=172 La Baje Un Poco, A Y=1, Que Pegada Arriba Del
-            // Todo Quedaba Mal ( Antes Y=-4 ). Los LEDs Van Arriba Del Todo
-            // ( leds.hpp ), A La Derecha De La Hora Sin Pisarla.
+            // Cabecera Hasta Arriba: Titulo/hashrate En Y=-2, Linea En Y=16, Celdas
+            // Desde Y=18. La Hora Tam11 Centrada En x=172, En Y=1 ( Antes Y=-4,
+            // Pegada Arriba ). Los LEDs Van Arriba, A La Derecha De La Hora.
             std::string tit = ok ? "PRECIOS CRIPTO" : "ESPERANDO PRECIOS...";
             c.gfx.textFit(2, -2, tit, 14, c565(ok ? 0xFEA0 : TFT_ORANGE), 0, 118);
             auto tm = scr::localNow();
@@ -1345,9 +1308,9 @@ namespace m8ax
             }
             else
             {
-                // Si El PC Pasa De KH/s A MH/s A Mitad De Tanda, El Mensaje Se
-                // Reconstruye Con La Unidad Nueva Sin Reiniciar El Scroll.
-                // Antes El KH/s Viejo Se Quedaba Toda La Tanda, ~30 s Mintiendo.
+                // Si Pasa De KH/s A MH/s A Mitad De Tanda, Reconstruyo El Mensaje Con La
+                // Unidad Nueva Sin Reiniciar El Scroll. Antes Se Quedaba El KH/s Viejo
+                // Toda La Tanda, ~30 s.
                 if (st.grupo == 0 && st.unidad != scr::hashUnit(c))
                     mensaje(false);
                 st.x -= 500.0 * dt; // BAN_PXS De Mi Firmware, A Esa Velocidad Va El Banner
@@ -1516,9 +1479,8 @@ namespace m8ax
                     st.cuentaVel++;
                 }
             }
-            // En Mi Firmware Primos No Toca Los LEDs, Pero Quiero Que
-            // Hagan Algo: Destello Corto Rotando R/G/B Cada 300 ms Mientras
-            // Salen Primos. Discreto Y Acorde A La Cuenta.
+            // En Mi Firmware Primos No Toca Los LEDs. Aqui Destello Corto Rotando
+            // R/G/B Cada 300 ms Mientras Salen Primos.
             {
                 static double ledDesde = 0;
                 static int ledK = 0;
@@ -1546,7 +1508,6 @@ namespace m8ax
                 if (i < st.nHist)
                     txt(c, 160, ys[i], fmt("%llu", (unsigned long long)st.hist[i]),
                         tam[i], cl[i], 1);
-            // pmPintaNumero(): 7 Segmentos En La Banda Y=76, Alto 54
             static const uint8_t PM_SEG[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66,
                                                0x6D, 0x7D, 0x07, 0x7F, 0x6F};
             static const uint16_t PM_COL[7] = {0x07FF, 0x07E0, 0xFFE0, 0xFD20,
@@ -1581,7 +1542,6 @@ namespace m8ax
                 if (m & 0x40)
                     c.gfx.fillRect(dx + t, y0 + t + hv, w - 2 * t, t, c565(colNum));
             }
-            // pmPintaInfo() De Mi Firmware
             txt(c, 160, 136,
                 st.fase == 2 ? "MAYOR PRIMO DE 64 BITS"
                              : fmt("PRIMO N. %llu", (unsigned long long)st.k),
@@ -1594,11 +1554,9 @@ namespace m8ax
             int ancho = 296 * bits / 64;
             c.gfx.fillRect(12, 150, ancho, 4, c565(st.fase == 2 ? 0x07E0 : 0x07FF));
             txt(c, 160, 160, "2^64-1 = 18446744073709551615", 1, 0x4A69, 1);
-            // pmPintaHud(): Hora A La Izquierda, Hashrate A La Derecha,
-            // textSize 2. La Hora A La Altura De Los LEDs ( Centro Y=10 ), Como
-            // Pedi Yo: Con La Celda Segoe Tam16 El Glifo Va ~Y=5..16 A Y=-1,
-            // Centrado En 10. El Hashrate Sube Con Ella Para Ir En La Misma
-            // Fila, Que Desalineado Se Ve Enseguida.
+            // pmPintaHud(): Hora A La Izquierda, Hashrate A La Derecha, textSize 2.
+            // La Hora A La Altura De Los LEDs ( Centro Y=10 ): Con Segoe Tam16 El
+            // Glifo Va ~Y=5..16 A Y=-1. El Hashrate Sube Con Ella, En La Misma Fila.
             auto tm = scr::localNow();
             txt(c, 4, -1, fmt("%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec), 2, TFT_WHITE);
             txt(c, 316, -1, scr::hashOrig(c) + " " + scr::hashUnit(c), 2, TFT_WHITE, 2);

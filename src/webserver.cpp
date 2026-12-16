@@ -1,5 +1,4 @@
-// M8AX - Servidor Web Local ( Winsock2, Y POSIX Para El Selftest ). Sin Clave Fija: Solo Pide Usuario Y
-// Clave Si Estan Puestos En config.ini.
+// M8AX - Servidor Web Local. Sin Clave Fija: Solo Si La Pones En config.ini.
 #include "webserver.hpp"
 namespace m8ax
 {
@@ -64,8 +63,7 @@ namespace m8ax
             }
             return o;
         }
-        // Las Cabeceras HTTP No Distinguen Mayusculas. Buscarlas Tal Cual Fallaba Con Clientes Que Las Mandan
-        // En Minusculas.
+        // Las Cabeceras HTTP No Distinguen Mayusculas, Hay Que Buscarlas Asi.
         size_t buscaCabecera(const std::string &head, const std::string &nombre)
         {
             std::string h = head, n = nombre;
@@ -75,8 +73,7 @@ namespace m8ax
                 c = char(std::tolower((unsigned char)c));
             return h.find(n);
         }
-        // Para Meter Rutas Del SSD En Enlaces Y Formularios: Con Espacios O Acentos En El Nombre, Sin
-        // Codificar Se Rompia La Direccion.
+        // Sin Codificar, Un Nombre Con Espacios O Acentos Rompe El Enlace.
         std::string urlEncode(const std::string &s)
         {
             std::string o;
@@ -95,11 +92,8 @@ namespace m8ax
             }
             return o;
         }
-        // M8AX - Nombre Para Descargar: El Navegador Guardaba El Fichero Como «f»
-        // ( El Nombre De La Ruta /f ) Porque El Content-Disposition Llevaba El
-        // Nombre Tal Cual, Con Espacios O Acentos, Y Pasaba De El. Ahora Van Dos:
-        // filename En ASCII Seguro Para Navegadores Viejos Y filename* En UTF-8
-        // Codificado, Que Es El Que Usan Los De Ahora Y Conserva La Ñ Y Demas.
+        // Mando filename En ASCII Y filename* En UTF-8. Con Uno Solo Y Acentos,
+        // El Navegador Guardaba El Fichero Como «f».
         std::string contentDisposition(const std::string &name)
         {
             std::string ascii, utf8;
@@ -200,11 +194,9 @@ namespace m8ax
                 snprintf(buf, sizeof buf, "%.2f GB", b / 1073741824.0);
             return buf;
         }
-        // En La Web Se Dice SSD, No microSD: En El PC Es El Disco Junto Al exe.
         std::string ssdTexto(std::string t)
         {
-            // Ojo Con Esto: Reemplazar "SD" A Secas Convertia Un "SSD" Ya Bueno En "SSSD" ( La S De Delante Mas
-            // El SSD Nuevo ). Solo Se Toca El SD Que No Lleve Ya Una S Pegada Delante.
+            // Ojo: Reemplazar "SD" A Secas Vuelve "SSSD" Un "SSD" Ya Bueno.
             for (const char *de : {"MicroSD", "microSD"})
             {
                 size_t p = 0;
@@ -230,7 +222,7 @@ namespace m8ax
                                       0x00FFFF, 0xFF00FF, 0xFF8000, 0xFF80C0, 0x8000FF, 0x804000,
                                       0x808080, 0x80FF80, 0x80C0FF, 0x000000};
 
-    } // Fin Del Namespace Anonimo
+    }
 
     void WebServer::start()
     {
@@ -265,7 +257,7 @@ namespace m8ax
         setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = INADDR_ANY; // Red Local, Todas Las Interfaces
+        addr.sin_addr.s_addr = INADDR_ANY;
         addr.sin_port = htons(uint16_t(cfg_.webPort));
         if (bind(ls, (sockaddr *)&addr, sizeof addr) != 0 || listen(ls, 8) != 0)
         {
@@ -292,8 +284,7 @@ namespace m8ax
     void WebServer::handle(intptr_t raw)
     {
         sock_t s = sock_t(raw);
-        // Sin Timeout, Un Cliente A Medias Dejaba El Hilo Colgado Para Siempre. 60 s Sobran Para Subir Por
-        // La Red Local.
+        // 60 s De Timeout, Que Un Cliente A Medias No Me Cuelgue El Hilo.
 #ifdef _WIN32
         DWORD timeoutMs = 60000;
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeoutMs,
@@ -307,8 +298,7 @@ namespace m8ax
         size_t headerEnd = std::string::npos;
         int64_t contentLength = 0;
         bool aviso100 = false;
-        // Tope De Recepcion: Cabecera + 64 MB. Antes Eran 4 MB En Total Y Cualquier Fichero Un Poco Grande
-        // Moria Aqui Sin Explicacion.
+        // Tope Cabecera + 64 MB. Con 4 MB Un Fichero Grande No Subia.
         while (req.size() < size_t(66) * 1024 * 1024)
         {
             int n = int(recv(s, buf, sizeof buf, 0));
@@ -324,8 +314,7 @@ namespace m8ax
                     size_t cl = buscaCabecera(head, "Content-Length:");
                     if (cl != std::string::npos)
                         contentLength = std::atoll(head.c_str() + cl + 15);
-                    // Hay Clientes Que Esperan El 100 Antes De Mandar El Cuerpo. Sin Contestar Se Quedan
-                    // Esperando Y La Subida Parece Que Da Error.
+                    // Hay Clientes Que Esperan El 100 Antes De Mandar El Cuerpo.
                     if (!aviso100 &&
                         buscaCabecera(head, "Expect:") != std::string::npos &&
                         buscaCabecera(head, "100-continue") != std::string::npos)
@@ -417,11 +406,8 @@ namespace m8ax
             }
         }
 
-        // M8AX - El Bloque De Estado De Arriba, En Un Solo Sitio: La Pagina Lo
-        // Pinta Al Cargar Y Luego Lo Pide A /estado Cada 2 Segundos Y Lo Cambia
-        // Sin Recargar. Antes Solo Se Refrescaba El Hashrate Y El Resto Era Una
-        // Foto Fija: En Pantalla Salian 2 Shares 32-Bit Y En La Web 0, Y No Era
-        // Que Contara Mal, Es Que La Web No Volvia A Preguntar.
+        // El Bloque De Estado En Un Solo Sitio: La Pagina Lo Pide A /estado Cada 2 s.
+        // Antes Solo Refrescaba El Hashrate Y Lo Demas Se Quedaba Viejo.
         auto estadoHtml = [&]()
         {
             double btc = 0, temp = 0;
@@ -506,7 +492,7 @@ namespace m8ax
             bool v = hasParam(params, "v") ? std::atoi(param(params, "v").c_str()) != 0
                                            : !state_.autoMode.load();
             state_.autoMode = v;
-            state_.avisaModoAuto(v); // Cartelito En El Medio, Como Al Pulsar A
+            state_.avisaModoAuto(v);
             state_.log(std::string("M8AX - Web: Modo Auto ") + (v ? "On" : "Off"));
             return text(200, v ? "Modo Auto: On" : "Modo Auto: Off");
         }
@@ -576,8 +562,7 @@ namespace m8ax
         }
         if (path == "/n" && method == "POST")
         {
-            // 0 Normal, 1 Atenuada Al 25%, 2 Apagada Y Vuelta A 0 ( Lo Aplica Main ). Se Devuelve El Estado
-            // En Texto Para Que La Pagina Lo Ensene.
+            // 0 Normal, 1 Al 25%, 2 Apagada Y Vuelta A 0. Lo Aplica Main.
             state_.nightMode = (state_.nightMode.load() + 1) % 3;
             static const char *NOCHE[3] = {"Noche: Off (Normal)",
                                            "Noche: Atenuada Al 25%",
@@ -598,8 +583,7 @@ namespace m8ax
         }
         if (path == "/m" && method == "POST")
         {
-            // Dibujo 160x120 En Hex, Un Digito Por Punto, Como El Firmware: Cuerpo Directo O multipart Con
-            // El Fichero 'd'.
+            // Dibujo 160x120 En Hex: Cuerpo Directo O multipart Con El Fichero 'd'.
             std::string hex;
             for (char c : body)
                 if (std::isxdigit((unsigned char)c))
@@ -680,9 +664,8 @@ namespace m8ax
         }
         if (path == "/u" && method == "POST")
         {
-            // Subida multipart Al SSD ( Carpeta De Logs, Confinada Como Siempre ). Se Localiza La Parte
-            // Con filename, Su Cabecera Y El boundary Final De Verdad, Y La Respuesta Dice Nombre Y Tamano
-            // Para Que La Pagina Lo Ensene. Antes Solo Salia "OK" Y A Adivinar.
+            // Subida multipart: Busco La Parte Con filename Y Devuelvo Nombre Y Tamano,
+            // Que Con Un "OK" No Sabias Ni Que Habia Subido.
             if (contentLength > int64_t(50) * 1024 * 1024)
                 return text(413, "Fichero Demasiado Grande ( Max 50 MB )");
             std::string boundary;
@@ -706,8 +689,7 @@ namespace m8ax
             }
             else
             {
-                // filename*=UTF-8''Nombre%20con%20acentos, Como Lo Mandan Algunos Navegadores Cuando El
-                // Nombre Lleva Acentos.
+                // filename*=UTF-8''... Cuando El Nombre Lleva Acentos.
                 size_t fs = body.find("filename*=");
                 if (fs == std::string::npos)
                     return text(400, "Subida No Valida: Falta El Fichero");
@@ -727,8 +709,8 @@ namespace m8ax
                 return text(400, "Subida No Valida: Sin Contenido");
             dataStart += 4;
             std::string delim = boundary.empty() ? "\r\n--" : "\r\n--" + boundary;
-            // El Final De Verdad Es Delim + "--" ( Cierre ) O Delim + CRLF ( Otra Parte Detras ). Buscar
-            // Solo Delim Pillaba Tambien Un Trozo Del Propio Fichero Si Contenia Esa Cadena.
+            // El Final Es Delim+"--" O Delim+CRLF. Solo Delim Pilla Tambien
+            // Esa Cadena Dentro Del Propio Fichero.
             size_t dataEnd = body.rfind(delim + "--");
             if (dataEnd == std::string::npos)
                 dataEnd = body.rfind(delim + "\r\n");
@@ -737,11 +719,8 @@ namespace m8ax
             if (dataEnd == std::string::npos || dataEnd < dataStart)
                 return text(400, "Subida Incompleta, Intentalo Otra Vez");
             std::string data = body.substr(dataStart, dataEnd - dataStart);
-            // Todo Lo Que Se Sube Va A La Carpeta Uploads Del SSD, Se Cree
-            // Si No Existe ( writeFile Crea Las Carpetas Del Camino ), Para
-            // Que No Quede Mezclado Con Los Logs. Siempre Ahi, Estés En La
-            // Carpeta Que Estés Del Gestor: Un Sitio Y Se Acabo. Confinado
-            // Como Siempre, Que De La Carpeta De Logs No Sale Nadie.
+            // Todo Sube A Uploads, Estes Donde Estes En El Gestor, Sin Mezclarse
+            // Con Los Logs.
             std::string rel = "Uploads/" + name;
             if (!sd_.writeFile(rel, data))
             {
@@ -757,7 +736,6 @@ namespace m8ax
         if (path != "/")
             return text(404, "M8AX - Esta Direccion No Existe: " + path);
 
-        // ---- Pagina Principal: Estado, Controles Y SSD ----
         std::string dir = param(params, "d");
         char b[1024];
         std::string h =
@@ -775,10 +753,8 @@ namespace m8ax
         h += "<div class=m id=estado>" + estadoHtml() + "</div>";
         h += "<div class=m><div id=estadoWeb style='font-weight:700;color:#f7931a;"
              "min-height:1.2em'></div>"
-             // Al Pulsar Un Boton El Estado Se Pide Otra Vez Al Momento, Sin Esperar Al
-             // Refresco De 2 s: Si No, Parecia Que Modo Auto/Noche/LEDs No Hacian Nada. Y Cada
-             // Peticion Lleva Su Numero: Una Respuesta Vieja Que Llegue Tarde No Pisa A
-             // La Nueva, Que Eso Tambien Pasaba Y El Estado Volvia Al Valor De Antes.
+             // Al Pulsar Pido El Estado Al Momento. Cada Peticion Lleva Su Numero,
+             // Que Una Respuesta Vieja No Pise La Nueva.
              "<script>var estadoGen=0;"
              "function refrescaEstado(){var g=++estadoGen;"
              "fetch('/estado',{cache:'no-store'}).then(r=>r.text()).then(t=>{"
@@ -817,7 +793,6 @@ namespace m8ax
             h += b;
         }
         h += "</select></div>";
-        // Canvas Del Mensaje 160x120, Con La Paleta Del Firmware
         h += "<div class=m>Dejar Mensaje En El Minero<br>"
              "<canvas id=pz width=160 height=120 style='width:100%;max-width:480px;"
              "aspect-ratio:4/3'></canvas><br>Tinta <span id=pp></span><br>"
@@ -862,7 +837,6 @@ namespace m8ax
              ".catch(()=>{document.getElementById('estadoWeb')"
              ".textContent='Sin Respuesta Del Minero'})}"
              "setInterval(refrescaEstado,2000)</script>";
-        // Gestor Del SSD, La Carpeta De Logs Junto Al exe
         h += "<div class=m><b>SSD ( -M8AX-NerdMinerV2-PG-M8AX-Logs )</b> - " +
              htmlEsc(ssdTexto(sd_.espacioTexto())) + "<br>Carpeta: /" +
              htmlEsc(dir) + "<table>";
@@ -927,5 +901,4 @@ namespace m8ax
              "</html>";
         send(200, "text/html; charset=utf-8", h);
     }
-
-} // Fin De Namespace M8ax
+}

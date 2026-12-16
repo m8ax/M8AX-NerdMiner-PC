@@ -1,24 +1,17 @@
-// M8AX - Tipo Titulo ( Sin Dependencias De Windows, Para Poder Probarlo En El Selftest Nativo )
+// M8AX - Tipo Titulo. No Uso Nada De Windows Para Poder Probarlo En El Selftest
 #pragma once
 #include <string>
 
 namespace m8ax
 {
 
-    // Estilo De La Casa: TODOS Los Textos En Tipo Titulo ( Primera Letra De Cada Palabra En Mayuscula ),
-    // Tambien Las Etiquetas Cortas De 1-2 Palabras ( "Sin Conexion" -> "Sin Conexion" ). Excepciones, Tal
-    // Cual Vengan: Nombres De Cripto Y Monedas ( Bitcoin, Ethereum... ), Siglas, Tickers E Identificadores
-    // ( EHD-MDDD, BTC, USDT ), camelCase ( OpenWeather, YouTube ), Unidades Con Barra ( MH/s, km/h ),
-    // Dominios, URL E IP Con Punto, Palabras Pegadas A Digitos ( 32bitshares ), Palabras De 1 Letra Y
-    // Numeros. Una Palabra Suelta Toda En Mayusculas Se Toma Por Sigla Y Se Respeta, Salvo Que La Frase
-    // Entera Venga En Mayusculas ( 3 Palabras O Mas, Mayoria En Mayusculas: Entonces Si Pasa A Tipo Titulo,
-    // Menos Las Siglas Conocidas Y Los Identificadores Con Guion O Digitos ).
+    // Asi Escribo Yo: Todo En Tipo Titulo. Dejo Tal Cual Cripto, Siglas, Tickers,
+    // Identificadores, camelCase, Unidades Con Barra, Dominios Y Palabras Pegadas A Digitos.
+    // Una Palabra Suelta En Mayusculas Es Sigla, Salvo Que La Frase Entera Venga A Gritos.
     static inline std::string tituloM8AX(const std::string &in)
     {
-        // Romanos Siempre En Mayusculas ( III, No Iii ): Van En La Lista De Siglas Para Que El Tipo Titulo
-        // No Los Toque Ni En Frases Enteras En Mayusculas ( "... DATOS NERD III ..." ).
+        // Los Romanos Van En La Lista De Siglas: III, No Iii, Ni En Frase A Gritos.
         static const char *SIGLAS[] = {"II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX", "BTC", "ETH", "IP", "QR", "LED", "LEDS", "SSD", "RAM", "CPU", "ECG", "BPM", "UV", "PA", "SOS", "UTC", "ON", "OFF", "M8AX", "NE", "NO", "SE", "SO", "N", "S", "E", "O", "USDT", "USDC", "USD", "EUR", "KH", "MH", "GH", "TH", "PH", "HPA", "MB", "GB", "KB", "DB", "RSSI", "MAC", "WIFI", "MSX", "GPU", "API", "JSON", "HTML", "USB", "NTP", "GPS", "OK", "ACT", "MIN", "MAX", "AVG", "HR", "TX", "RX", "LTC", "DOGE", "XRP", "BNB", "ADA", "SOL", "DOT", "AVAX", "MATIC", "ATOM", "NEAR", "UNI", "AAVE", "XMR", "TRX", "TON", "SHIB", "PEPE", "KAS", "ETC", "BCH", "DAI", "SWIFT", "IBAN", "URL", "HTTP", "HTTPS", "WWW", "FTP", "SSH", "TCP", "UDP", "DNS", "DHCP", "LAN", "WAN", "VPN", "HDMI", "SD"};
-        // Nombres De Cripto Conocidos: Tal Cual Vengan, Ni En Frase Larga.
         static const char *CRIPTO[] = {"bitcoin", "ethereum", "litecoin", "dogecoin", "solana", "cardano", "ripple", "polkadot", "chainlink", "monero", "tether", "stellar", "tron", "avalanche", "polygon", "cosmos", "algorand", "vechain", "filecoin", "aave", "uniswap", "dash", "zcash", "tezos", "neo", "iota", "hedera", "aptos", "arbitrum", "optimism", "kaspa", "toncoin", "shiba", "doge", "sui"};
         size_t n = in.size();
         auto esLetra = [&](size_t k)
@@ -40,7 +33,6 @@ namespace m8ax
         { return in[k] >= '0' && in[k] <= '9'; };
         auto esAlnum = [&](size_t k)
         { return esLetra(k) || esDigito(k); };
-        // Palabra Toda En Mayusculas ( Acentuadas UTF-8 C3 80..9E Incluidas )
         auto todoMayusculas = [&](size_t a, size_t b)
         {
             bool algunaMay = false;
@@ -62,8 +54,7 @@ namespace m8ax
             }
             return algunaMay;
         };
-        // Sin Puerta De Frase: Se Transforma Todo Texto, Corto O Largo. El Recuento Solo Sirve Para
-        // Detectar La Frase Entera A Gritos.
+        // Cuento Palabras Solo Para Saber Si La Frase Viene A Gritos.
         int palabras = 0, palabrasMay = 0;
         for (size_t i = 0; i < n;)
         {
@@ -76,12 +67,11 @@ namespace m8ax
             while (j < n && esLetra(j))
                 j++;
             palabras++;
-            // Tambien Las De 1 Letra: "DATOS NERD I" Es Frase A Gritos Igual Que "... III"
+            // Tambien Las De 1 Letra: "DATOS NERD I" Viene A Gritos Igual Que "... III"
             if (todoMayusculas(i, j))
                 palabrasMay++;
             i = j;
         }
-        // Frase Entera A Gritos: Sus Mayusculas No Son Siglas Sueltas.
         bool fraseMay = palabrasMay >= 3 && palabrasMay * 3 >= palabras * 2;
         std::string out = in;
         size_t i = 0;
@@ -103,9 +93,8 @@ namespace m8ax
                 if (c >= 'A' && c <= 'Z')
                     internaMay = true;
             }
-            // Contexto Pegado Sin Espacios = Identificador, Unidad O Dominio: Digito, Barra ( MH/s, km/h ),
-            // Guion Bajo, Arroba, Punto Entre Alfanumericos ( ejemplo.com, 1.5; El Punto Final De Frase No
-            // Cuenta ) O El "://" De Una URL.
+            // Pegado Sin Espacios = Identificador, Unidad O Dominio ( MH/s, ejemplo.com ).
+            // El Punto Final De Frase No Cuenta.
             bool pegado =
                 (i > 0 && (esDigito(i - 1) || in[i - 1] == '/' ||
                            in[i - 1] == '_' || in[i - 1] == '@' ||
@@ -115,9 +104,8 @@ namespace m8ax
                            (in[j] == '.' && j + 1 < n && esAlnum(j + 1)) ||
                            (in[j] == ':' && j + 2 < n && in[j + 1] == '/' &&
                             in[j + 2] == '/')));
-            // Identificador Con Guiones ( EHD-MDDD ): Palabra En Mayusculas Unida Por Guion A Otro Tramo, O
-            // Tramo Unido A Uno Con Mayusculas O Digitos. Un Compuesto En Minusculas ( Recien-Nacido ) Si
-            // Se Transforma, Tramo A Tramo.
+            // Con Guiones ( EHD-MDDD ) Es Identificador Si Hay Mayusculas O Digitos.
+            // Un Compuesto En Minusculas Si Lo Transformo, Tramo A Tramo.
             bool guionId = false;
             if (i >= 2 && in[i - 1] == '-' && esAlnum(i - 2))
             {
@@ -154,7 +142,7 @@ namespace m8ax
                 for (const char *cr : CRIPTO)
                     if (minus == cr)
                         cripto = true;
-                // Excepcion De La Casa: GRACIAS Siempre Todo En Mayusculas.
+                // GRACIAS Lo Dejo Siempre Todo En Mayusculas, Asi Lo Quiero.
                 if (minus == "gracias")
                 {
                     for (size_t k = i; k < j; k++)
@@ -169,7 +157,6 @@ namespace m8ax
                           (todoMay && !fraseMay);     // Sigla Suelta En La Frase
             if (!exenta && w.size() > 1)
             {
-                // Primera Letra A Mayuscula, Con Acentos UTF-8 C3 Xx
                 unsigned char c0 = (unsigned char)out[i];
                 if (c0 >= 'a' && c0 <= 'z')
                     out[i] = char(c0 - 32);
@@ -179,7 +166,6 @@ namespace m8ax
                     if (c1 >= 0xA0 && c1 <= 0xBE && c1 != 0xB7)
                         out[i + 1] = char(c1 - 32);
                 }
-                // El Resto A Minuscula Si Venia Todo En Mayusculas O Todo En Minusculas
                 for (size_t k = i + 1; k < j; k++)
                 {
                     unsigned char c = (unsigned char)out[k];
@@ -198,4 +184,4 @@ namespace m8ax
         return out;
     }
 
-} // Fin De Namespace M8ax
+}

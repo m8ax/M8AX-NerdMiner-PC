@@ -12,11 +12,11 @@ namespace m8ax
 
     struct InputState
     {
-        int mouseX = -1, mouseY = -1; // En Coordenadas Del Framebuffer
+        int mouseX = -1, mouseY = -1;
         bool mouseDown = false;
-        bool clicked = false; // Clic En Este Frame
+        bool clicked = false;
         int clickX = -1, clickY = -1;
-        char typed = 0; // Caracter Tecleado En Este Frame
+        char typed = 0;
         bool backspace = false;
     };
 
@@ -43,4 +43,4 @@ namespace m8ax
     bool drawBlk3(ScreenContext &ctx); // Pantallas 30-39 ( screens_blk3.cpp )
     bool drawBlk4(ScreenContext &ctx); // Pantallas 40-49 ( screens_blk4.cpp )
 
-} // Fin De Namespace M8ax
+}

@@ -1,5 +1,4 @@
-// M8AX - El SSD Junto Al Exe ( Ver sdcard.hpp ). Std::filesystem Y Sin Dependencias, Que No Hace Falta
-// Mas.
+// M8AX - El SSD Junto Al Exe ( Ver sdcard.hpp )
 #include "sdcard.hpp"
 #include <chrono>
 #include <cstdio>
@@ -59,7 +58,7 @@ namespace m8ax
         std::ofstream f(dir / nombre, std::ios::app | std::ios::binary);
         if (!f)
             return false;
-        f << texto << "\n\n"; // Como El Firmware: Mensaje Y Dos Saltos
+        f << texto << "\n\n";
         f.flush();
         return bool(f);
     }
@@ -68,8 +67,6 @@ namespace m8ax
     {
         std::error_code ec;
         fs::space_info sp = fs::space(exeDir_, ec);
-        // En El PC Es El SSD O Disco Junto Al exe, No Una microSD: Asi Se Dice
-        // En Telegram, En La Web Y En Pantalla, Que Es Lo Que Pedi.
         if (ec)
             return "Espacio Libre En El SSD - Sin Disco";
         char b[128];
@@ -81,7 +78,7 @@ namespace m8ax
 
     std::string SdCard::resolve(const std::string &rel) const
     {
-        // Normaliza La Ruta Y La Confina Dentro De La Carpeta De Logs, Que Nadie Salga De Ahi.
+        // Si La Ruta Se Sale De La Carpeta De Logs, Fuera.
         fs::path base = fs::path(root()).lexically_normal();
         fs::path p = (base / fs::u8path(rel)).lexically_normal();
         std::string bs = base.u8string(), ps = p.u8string();
@@ -148,4 +145,4 @@ namespace m8ax
         return fs::remove_all(fs::u8path(p), ec) > 0;
     }
 
-} // Fin De Namespace M8ax
+}

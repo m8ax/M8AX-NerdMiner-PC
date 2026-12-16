@@ -5,6 +5,7 @@
 #include <sstream>
 #include <algorithm>
 #include <cctype>
+#include <vector>
 
 namespace m8ax
 {
@@ -15,21 +16,28 @@ namespace m8ax
         int port = 3333;
         // EJEMPLO: Cambia Esta Wallet Por La Tuya En config.ini Antes De Minar, Que Si No Minas Para Otro.
         std::string wallet = "bc1qEJEMPLO_CAMBIA_ESTA_WALLET_EN_CONFIG_INI";
-        std::string worker = "M8AX-PC"; // Nombre En La Pool: wallet.worker
+        std::string worker = "M8AX-PC";
         std::string password = "x";
-        int threads = 0;             // 0 = Todos Los Hilos Logicos
+        // 0 = Automatico, Deja 2 Hilos Libres Para Poder Usar El PC. -1 = Todos Los Hilos Que Ve
+        // Windows ( Administrador De Tareas, Rendimiento, CPU, Procesadores Logicos, Que Con
+        // Hyperthreading Son El Doble Que Los Nucleos Fisicos ). Positivo = Ese Numero Exacto.
+        int threads = 0;
         std::string engine = "auto"; // Motor SHA: auto/escalar/sse2/avx2/shani
         bool sound = true;
-        bool autoScreen = false;    // Modo Auto: Cambio Automatico Cada 60 s
-        std::string telegramToken;  // Vacio = Desactivado
-        std::string telegramChatId; // Vacio = Desactivado
-        int telegramMinutes = 120;  // 5..1440 ( 5 Min A 24 H ), Con Clamp Al Cargar
-        int webPort = 8080;         // Servidor Web Local; 0 = Desactivado
-        std::string webUser;        // Opcional; Vacio = Sin Clave, Solo Red Local
-        std::string webPassword;    // Opcional; Nunca Hay Clave Fija Incrustada
-        // Automatico Por IP Como El Firmware ( Ipify + ip-Api + ipwho.is ): Nadie Tiene Que Fijar
-        // Coordenadas. Esto Solo Queda Como Opcion No Anunciada, Igual Que WX_LAT_FIJA=999 ( Automatico )
-        // En El Firmware, Por Si Alguien Lo Pone A Mano En Su config.ini.
+        bool autoScreen = false;
+        // Mi Horario De Minar Al Arrancar: 1 = Todo El Tiempo, 2 = De
+        // Dia De 8h A 20h, 3 = De Noche De 20h A 8h. Otro Numero = 1.
+        int horario = 1;
+        std::string telegramToken;
+        std::string telegramChatId;
+        int telegramMinutes = 120; // De 5 A 1440 ( 5 Min A 24 H ), Si Pones Otro Lo Ajusto
+        int webPort = 8080;        // Servidor Web Local; 0 = Desactivado
+        std::string webUser;       // Opcional; Vacio = Sin Clave, Solo Red Local
+        std::string webPassword;   // Opcional; Yo No Pongo Ninguna Clave Fija
+        // Mi Ciudad Sale Sola Por La IP, Como En Mi Firmware ( Ipify +
+        // ip-Api + ipwho.is ). Esto Solo Esta Por Si Alguien Pone Las
+        // Coordenadas A Mano En Su config.ini, Igual Que WX_LAT_FIJA=999
+        // En Mi Firmware. Normalmente Ni Se Usa.
         double latFija = 999.0, lonFija = 999.0;
         std::string ciudadFija;
         bool lugarFijo() const
@@ -37,7 +45,7 @@ namespace m8ax
             return latFija >= -90.0 && latFija <= 90.0 &&
                    lonFija >= -180.0 && lonFija <= 180.0;
         }
-        std::string path; // Ruta Del config.ini Que Se Uso
+        std::string path;
 
         bool walletIsExample() const
         {
@@ -61,31 +69,32 @@ namespace m8ax
             return false;
         f << "; ============================================================\n"
           << ";  M8AX NerdMiner PC - Configuración\n"
-          << ";  Copia Este Fichero Junto Al .Exe ( O Déjalo Aquí Si Compilas\n"
-          << ";  Y Ejecutas Desde La Carpeta Del Proyecto ) Y Cambia La Wallet.\n"
+          << ";  Pon Tu Wallet Aquí Abajo, Que Si Dejas La De Ejemplo\n"
+          << ";  Minas Para Otro Y Eso No Tiene Ninguna Gracia.\n"
           << "; ============================================================\n"
           << "\n"
           << "[minero]\n"
           << "pool = solobtc.nmminer.com\n"
           << "puerto = 3333\n"
           << "wallet = bc1qEJEMPLO_CAMBIA_ESTA_WALLET_EN_CONFIG_INI\n"
-          << "worker = M8AX-PC     ; Nombre Que Se Ve En La Pool ( Wallet.Worker )\n"
+          << "worker = M8AX-PC          ; Nombre Que Se Ve En La Pool ( Wallet.Worker )\n"
           << "password = x\n"
-          << "threads = 0          ; 0 = Todos Los Hilos Lógicos Del PC\n"
-          << "motor = auto         ; Motor SHA-256: Auto/Escalar/Sse2/Avx2/Shani\n"
-          << "sonido = 1           ; 1 = Pitidos A La Hora En Punto, A Y Media Y Si Minas Un Bloque, 0 = Silencio\n"
+          << "threads = 0               ; 0 = Automático, Deja 2 Hilos Libres Para Poder Usar El PC, -1 = Todos Los Hilos Que Ve Windows ( En El Administrador De Tareas, Rendimiento, CPU, Procesadores Lógicos, Que Con Hyperthreading Son El Doble Que Los Núcleos Físicos ), Un Número Positivo = Ese Número Exacto De Hilos\n"
+          << "motor = auto              ; Motor SHA-256: Auto/Escalar/Sse2/Avx2/Shani\n"
+          << "sonido = 1                ; 1 = Pitidos A La Hora En Punto, A Y Media Y Si Minas Un Bloque, 0 = Silencio\n"
           << "pantalla_automatica = 0   ; 1 = Modo Auto, Cambia Cada 60 Segundos\n"
+          << "horario = 1               ; 1 = Minar Todo El Tiempo, 2 = Minar Por El Día De 8h A 20h, 3 = Minar De 20h A 8h Por La Noche\n"
           << "\n"
           << "[telegram]\n"
           << "; Opcional: Crea Un Bot Con @BotFather Y Pon Aquí Token Y Chat Id.\n"
           << "token =\n"
           << "chat_id =\n"
-          << "cada_minutos = 120   ; De 5 A 1440 ( 5 Min A 24 H ); Fuera De Rango Se Ajusta\n"
+          << "cada_minutos = 120        ; De 5 A 1440 ( 5 Min A 24 H ); Si Pones Otro Número, Lo Ajusto\n"
           << "\n"
           << "[web]\n"
           << "; Servidor Web Local Como El Del Firmware: http://IP-DEL-PC:Puerto\n"
-          << "puerto_web = 8080    ; 0 = Desactivado\n"
-          << "usuario_web =        ; Opcional; Vacío = Sin Clave, Solo Red Local\n"
+          << "puerto_web = 8080         ; 0 = Desactivado\n"
+          << "usuario_web =             ; Opcional; Vacío = Sin Clave, Solo Red Local\n"
           << "clave_web =\n";
         return true;
     }
@@ -111,7 +120,7 @@ namespace m8ax
             if (!line.empty() && line.back() == '\r')
                 line.pop_back();
             size_t hashPos = line.find_first_of(";#");
-            // No Recortar El ';' Dentro De Valores Con URL O Token: Solo Si Va Tras Un Espacio.
+            // Ojo: Un ';' Dentro De Una URL O Un Token No Es Comentario. Solo Si Va Tras Un Espacio.
             if (hashPos != std::string::npos && hashPos > 0 &&
                 (line[hashPos - 1] == ' ' || line[hashPos - 1] == '\t'))
                 line = line.substr(0, hashPos);
@@ -141,6 +150,11 @@ namespace m8ax
                 c.sound = std::atoi(val.c_str()) != 0;
             else if (key == "pantalla_automatica")
                 c.autoScreen = std::atoi(val.c_str()) != 0;
+            else if (key == "horario")
+            {
+                int h = std::atoi(val.c_str());
+                c.horario = (h == 2 || h == 3) ? h : 1;
+            }
             else if (key == "token")
                 c.telegramToken = val;
             else if (key == "chat_id")
@@ -179,4 +193,103 @@ namespace m8ax
         return c;
     }
 
-} // Fin De Namespace M8ax
+    // Grabo Mi Horario En El config.ini Cuando Lo Elijo En El Menu,
+    // Para Que Al Reiniciar Siga Igual. Solo Toco La Linea De
+    // horario: Ni La Wallet, Ni Los Comentarios, Ni El Orden De
+    // Nada. Si La Linea No Existe La Añado Debajo De [minero], Y
+    // Si El Fichero No Existe O No Se Puede Escribir, No Pasa Nada:
+    // El Horario Vale Para Esa Sesion Y Ya Esta, Sin Errores En
+    // Pantalla Que No Vienen A Cuento.
+    static inline bool guardaHorarioEnConfig(const std::string &path, int horario)
+    {
+        if (path.empty() || horario < 1 || horario > 3)
+            return false;
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            return false;
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        in.close();
+        std::string todo = ss.str();
+
+        // Parto El Fichero En Lineas Y Guardo El Final De Cada Una Como
+        // Estaba. Si Tu config.ini Va Con CRLF Sigue Con CRLF Y Si Va Con
+        // LF Sigue Con LF, Que Si Te Lo Cambio Luego Se Te Jode El Fichero.
+        std::vector<std::string> lineas;
+        for (size_t i = 0; i < todo.size();)
+        {
+            size_t fin = todo.find('\n', i);
+            if (fin == std::string::npos)
+            {
+                lineas.push_back(todo.substr(i));
+                break;
+            }
+            lineas.push_back(todo.substr(i, fin - i + 1));
+            i = fin + 1;
+        }
+
+        auto enMinusculas = [](std::string s)
+        {
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char ch)
+                           { return char(std::tolower(ch)); });
+            return s;
+        };
+
+        bool hecho = false;
+        int lineaMinero = -1;
+        for (size_t li = 0; li < lineas.size() && !hecho; li++)
+        {
+            std::string sinFinal = lineas[li];
+            while (!sinFinal.empty() &&
+                   (sinFinal.back() == '\n' || sinFinal.back() == '\r'))
+                sinFinal.pop_back();
+            std::string limpia = trimStr(sinFinal);
+            if (enMinusculas(limpia) == "[minero]")
+            {
+                lineaMinero = int(li);
+                continue;
+            }
+            size_t eq = sinFinal.find('=');
+            if (eq == std::string::npos)
+                continue;
+            if (enMinusculas(trimStr(sinFinal.substr(0, eq))) != "horario")
+                continue;
+            // Cambio Solo El Numero De Despues Del Igual Y Dejo El
+            // Resto De La Linea Como Estaba, Comentario Incluido.
+            size_t p = eq + 1;
+            while (p < sinFinal.size() &&
+                   (sinFinal[p] == ' ' || sinFinal[p] == '\t'))
+                p++;
+            size_t q = p;
+            if (q < sinFinal.size() && (sinFinal[q] == '-' || sinFinal[q] == '+'))
+                q++;
+            while (q < sinFinal.size() &&
+                   std::isdigit((unsigned char)sinFinal[q]))
+                q++;
+            std::string nueva = sinFinal.substr(0, p) +
+                                std::to_string(horario) + sinFinal.substr(q);
+            std::string final = lineas[li].size() > sinFinal.size()
+                                    ? lineas[li].substr(sinFinal.size())
+                                    : "\n";
+            lineas[li] = nueva + final;
+            hecho = true;
+        }
+        if (!hecho)
+        {
+            std::string nueva = "horario = " + std::to_string(horario) +
+                                "          ; 1 = Minar Todo El Tiempo, 2 = Minar Por El Día De 8h A 20h, 3 = Minar De 20h A 8h Por La Noche\n";
+            if (lineaMinero >= 0)
+                lineas.insert(lineas.begin() + lineaMinero + 1, nueva);
+            else
+                lineas.push_back(nueva);
+        }
+
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return false;
+        for (const std::string &l : lineas)
+            out << l;
+        return bool(out);
+    }
+}

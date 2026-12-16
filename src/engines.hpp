@@ -1,6 +1,5 @@
-// M8AX - Motores SHA-256 De Bajo Nivel x86, El Equivalente En PC Del Ensamblador Del ESP32: SHA-NI Por
-// Hardware, AVX2 x8, SSE2 x4 ( Vale Para El Atom N270 ) Y Escalar C++ De Respaldo. Se Elige Por CPUID
-// En Tiempo De Ejecucion; El Binario No Exige Ninguna Instruccion Concreta Y Arranca Donde Sea.
+// M8AX - Motores SHA-256 x86: SHA-NI, AVX2 x8, SSE2 x4 Y Escalar Por Si Acaso.
+// Miro CPUID Al Arrancar, El exe No Exige Nada Concreto.
 #pragma once
 #include "sha256.hpp"
 #include <cstdint>
@@ -26,19 +25,16 @@ namespace m8ax
 
     CpuShaFeatures detectCpuShaFeatures();
 
-    // Preferencia: "Auto", "Escalar"/"Scalar", "Sse2", "Avx2", "Shani"/"Sha-Ni". Si Lo Pedido No Existe En
-    // La CPU, Cae Al Mejor Disponible Por Debajo.
+    // Si La CPU No Tiene Lo Pedido En El Config, Bajo Al Siguiente.
     ShaEngine selectShaEngine(const std::string &preference, const CpuShaFeatures &cpu);
-    ShaEngine selectShaEngine(const std::string &preference); // Detecta La CPU Y Elige
+    ShaEngine selectShaEngine(const std::string &preference);
 
-    const char *shaEngineName(ShaEngine e); // "SHA-NI", "AVX2 x8", "SSE2 x4", "Escalar"
-    int shaEngineLanes(ShaEngine e);        // Nonces Por Llamada: 1, 4, 8, 1
+    const char *shaEngineName(ShaEngine e);
+    int shaEngineLanes(ShaEngine e); // Nonces Por Llamada: 1, 4, 8, 1
     bool shaEngineAvailable(ShaEngine e, const CpuShaFeatures &cpu);
 
-    // Doble SHA-256 De La Cabecera Para Count Nonces ( Count >= 1 ). Out[I] Es El Hash Completo Del Nonce
-    // Nonces[I], Identico Al Escalar. Los Motores SIMD Procesan En Grupos De Carriles Y El Resto Va
-    // Escalar.
+    // Doble SHA-256 De Count Nonces, Out[I] Es El Hash De Nonces[I].
     void hashHeaderNonces(ShaEngine e, const MinerJobCore &core,
                           const uint32_t *nonces, int count, uint8_t out[][32]);
 
-} // Fin De Namespace M8ax
+}

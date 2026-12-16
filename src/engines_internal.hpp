@@ -1,6 +1,5 @@
-// M8AX - Piezas Internas De Los Motores SHA-256 x86. Cada Motor Vive En Su Propio .cpp Compilado Con
-// Sus Flags De Instruccion ( SSE2, AVX2 O SHA-NI ) Y Solo Se Llama Tras Comprobar CPUID. Asi El Binario
-// Arranca En Cualquier CPU Y Elige La Mejor Ruta En Ejecucion.
+// M8AX - Cada Motor Va En Su .cpp Con Sus Flags Y Solo Lo Llamo Si CPUID Dice
+// Que Vale. Asi El exe Arranca En Cualquier CPU.
 #pragma once
 #include "engines.hpp"
 #include <cstdint>
@@ -33,11 +32,22 @@ namespace m8ax
         }
 
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
-        void hashSse2x4(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
-        void hashAvx2x8(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
-        void hashShaNi(const MinerJobCore &core, uint32_t nonce, uint8_t out[32]);
-        void hashShaNi2(const MinerJobCore &core, const uint32_t nonces[2], uint8_t out[2][32]);
+        // Sin Inline: Con Optimizacion De Programa Entero Una Instruccion AVX2 O
+        // SHA-NI Podria Acabar En Una CPU Que No La Tiene Y Ahi Peta.
+#if defined(_MSC_VER)
+#define M8AX_MOTOR_SUELTO __declspec(noinline)
+#else
+#define M8AX_MOTOR_SUELTO __attribute__((noinline))
+#endif
+        M8AX_MOTOR_SUELTO void hashSse2x4(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO void hashSse2x8(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO void hashAvx2x8(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO void hashAvx2x16(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO void hashShaNi(const MinerJobCore &core, uint32_t nonce, uint8_t out[32]);
+        M8AX_MOTOR_SUELTO void hashShaNi2(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO void hashShaNi4(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+#undef M8AX_MOTOR_SUELTO
 #endif
 
-    } // Fin De Namespace Detail
-} // Fin De Namespace M8ax
+    }
+}

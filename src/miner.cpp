@@ -44,8 +44,6 @@ namespace m8ax
         const Unit *unit = &units[4];
         for (const auto &u : units)
         {
-            // Por Debajo De 1000 KH/s Se Queda En KH/s ( 999.99 KH/s ). Al Llegar A 1000 KH/s Salta A 1.00
-            // MH/s, Y Asi Para Arriba.
             if (hs >= u.scale)
             {
                 unit = &u;
@@ -76,7 +74,6 @@ namespace m8ax
         return formatHashrateVariants(hs).front();
     }
 
-    // ---------- Hex Y JSON Minimo ----------
     static int hexVal(char c)
     {
         if (c >= '0' && c <= '9')
@@ -153,9 +150,9 @@ namespace m8ax
         return true;
     }
 
-    // Parser JSON Minimo, Solo Lo Que Necesita Stratum: Cadenas, Numeros, true/false/null, Arrays Y Objetos
-    // Anidados. El Objeto De Arriba De Cada Linea ( id/result/error/method/params ) Puede Venir En El Orden
-    // Que La Pool Quiera Mandarlo.
+    // Mi JSON Minimo, Solo Lo Que Necesito Para Stratum: Cadenas, Numeros,
+    // true/false/null, Arrays Y Objetos Dentro De Objetos. El Objeto De
+    // Arriba De Cada Linea Puede Venir En El Orden Que Quiera La Pool.
     struct JsonVal
     {
         enum Type
@@ -233,7 +230,7 @@ namespace m8ax
             }
             if (i >= s.size())
                 return false;
-            i++; // Comilla De Cierre
+            i++;
             return true;
         }
         bool parseValue(JsonVal &v, int depth = 0)
@@ -345,7 +342,6 @@ namespace m8ax
             return true;
         }
     };
-    // Parsea La Linea Entera Como Un Valor JSON, El Objeto De Arriba.
     static bool parseTopJson(const std::string &line, JsonVal &out)
     {
         JsonParser parser(line);
@@ -354,7 +350,7 @@ namespace m8ax
         parser.ws();
         return parser.i >= line.size();
     }
-    // Busca El Valor De "Params" En La Linea Y Lo Parsea Como JSON De Verdad.
+    // Busco El Params En La Linea Y Lo Leo Como JSON De Verdad.
     static bool parseParams(const std::string &line, JsonVal &out)
     {
         JsonVal top;
@@ -366,7 +362,7 @@ namespace m8ax
             out = *params;
             return true;
         }
-        // Respaldo Para Lineas Que No Parsean Enteras: Buscar "Params" A Secas.
+        // Si La Linea No Se Deja Leer Entera, Busco "Params" A Secas Y Ya.
         size_t p = line.find("\"params\"");
         if (p == std::string::npos)
             return false;
@@ -377,7 +373,6 @@ namespace m8ax
         parser.i = p + 1;
         return parser.parseValue(out);
     }
-    // Entero Desde Un JsonVal Numerico O Desde Una Cadena Numerica ( "1", "4" ).
     static bool jsonValToInt(const JsonVal &v, long long &out)
     {
         if (v.type == JsonVal::Num)
@@ -403,8 +398,8 @@ namespace m8ax
         }
         return false;
     }
-    // Descripcion Corta Del Campo "Error" De La Pool, O "" Si No Hay Error: Ausente, Null, False, Cadena
-    // Vacia O Array De Nulls.
+    // El Error Que Manda La Pool, En Corto, Para El Log. Si No Hay Error,
+    // Cadena Vacia Y Ya Esta.
     static std::string describePoolError(const JsonVal *err)
     {
         if (!err)
@@ -518,7 +513,6 @@ namespace m8ax
             error = "Respuesta Sin Result (O Result Null) Y Sin Error";
             return false;
         }
-        // Extranonce1 Y Extranonce2_size, Segun La Forma Que Traiga Result.
         const JsonVal *en1 = nullptr;
         const JsonVal *en2Size = nullptr;
         if (result->type == JsonVal::Arr)
@@ -600,8 +594,8 @@ namespace m8ax
         }
         return true;
     }
-    // El Result Booleano De Una Respuesta ( Authorize O Share ), Venga El Orden De Campos Que Venga. False
-    // Si No Hay Un Result True.
+    // Si La Pool Ha Dicho Que Si ( Authorize O Share ), Venga El Orden De
+    // Campos Que Venga. Si No Hay Un Result True, Es Que No.
     static bool responseResultIsTrue(const std::string &line)
     {
         JsonVal top;
@@ -673,11 +667,108 @@ namespace m8ax
         return true;
     }
 
-    // ---------- La Clase ----------
+#ifdef _WIN32
+    // El Orden En Que Fijo Mis Hilos A Los Nucleos: Primero Un Hilo En
+    // Cada Fisico Y Luego Los Hyperthread. Windows Numera Los Logicos Por
+    // Parejas Del Mismo Fisico ( 0 Y 1 Son El Mismo, 2 Y 3 Otro... ), Asi
+    // Que Fijar A Los Logicos Seguidos Mete Dos Hilos En Un Fisico Y Deja
+    // Otro Sin Minar. En Mi 10210U, 4 Fisicos Y 8 Logicos Con 6 Hilos, El
+    // Orden Bueno Es 0, 2, 4, 6 Y Luego 1, 3. Le Pregunto La Topologia A
+    // Windows, Sin Fiarme De Ninguna Numeracion, Y Si Algo No Cuadra No
+    // Fijo Nada, Que Sin Fijar Se Mina Bien Igual.
+    static std::vector<int> ordenNucleosParaMineros()
+    {
+        DWORD bytes = 0;
+        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+        if (bytes == 0 || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+            return {};
+        std::vector<char> bufer(bytes);
+        auto *info = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(bufer.data());
+        if (!GetLogicalProcessorInformationEx(RelationProcessorCore, info, &bytes))
+            return {};
+        // Los Nucleos Que Mi Proceso Tiene Permitidos: Si Windows Me Ha Recortado La
+        // Afinidad Desde Fuera, Solo Reparto Entre Esos.
+        DWORD_PTR mascaraProceso = 0, mascaraSistema = 0;
+        if (!GetProcessAffinityMask(GetCurrentProcess(), &mascaraProceso, &mascaraSistema) ||
+            mascaraProceso == 0)
+            return {};
+        struct Fisico
+        {
+            int eficiencia; // En CPUs Hibridas, Los Nucleos Fuertes Valen Mas Para Minar
+            std::vector<int> logicos;
+        };
+        std::vector<Fisico> fisicos;
+        bool visto[sizeof(DWORD_PTR) * 8] = {};
+        const char *p = bufer.data();
+        const char *fin = bufer.data() + bytes;
+        while (p + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) <= fin)
+        {
+            const auto *entrada =
+                reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(p);
+            if (entrada->Size == 0 || p + entrada->Size > fin)
+                return {};
+            if (entrada->Relationship == RelationProcessorCore)
+            {
+                const PROCESSOR_RELATIONSHIP &nucleo = entrada->Processor;
+                // Maquina De Mas De 64 Logicos: Ahi Mi Mascara De Afinidad No Llega.
+                // Prefiero No Fijar Nada A Fijar Mal.
+                if (nucleo.GroupCount != 1 || nucleo.GroupMask[0].Group != 0)
+                    return {};
+                Fisico fisico{int(nucleo.EfficiencyClass), {}};
+                DWORD_PTR mascara = DWORD_PTR(nucleo.GroupMask[0].Mask) & mascaraProceso;
+                for (int bit = 0; bit < int(sizeof(DWORD_PTR) * 8); bit++)
+                {
+                    if (!(mascara & (DWORD_PTR(1) << bit)))
+                        continue;
+                    if (visto[bit])
+                        return {}; // Un Logico En Dos Fisicos No Puede Ser: No Me Fio
+                    visto[bit] = true;
+                    fisico.logicos.push_back(bit);
+                }
+                if (!fisico.logicos.empty())
+                    fisicos.push_back(std::move(fisico));
+            }
+            p += entrada->Size;
+        }
+        if (fisicos.empty())
+            return {};
+        std::stable_sort(fisicos.begin(), fisicos.end(),
+                         [](const Fisico &a, const Fisico &b)
+                         { return a.eficiencia > b.eficiencia; });
+        // Primero El Primer Logico De Cada Fisico, Luego El Segundo, El
+        // Hyperthread, De Cada Fisico. Y Asi.
+        std::vector<int> orden;
+        for (size_t pos = 0;; pos++)
+        {
+            bool alguno = false;
+            for (const Fisico &fisico : fisicos)
+            {
+                if (pos < fisico.logicos.size())
+                {
+                    orden.push_back(fisico.logicos[pos]);
+                    alguno = true;
+                }
+            }
+            if (!alguno)
+                break;
+        }
+        return orden;
+    }
+#endif
+
     StratumMiner::StratumMiner(const Config &cfg) : cfg_(cfg)
     {
         unsigned hw = std::thread::hardware_concurrency();
-        threadCount_ = cfg_.threads > 0 ? cfg_.threads : int(hw ? hw : 4);
+        // Con threads = 0 Dejo Dos Hilos Logicos Libres Para Que El PC Se Pueda Usar Mientras
+        // Mina: En Mi 10210U Son 8 Logicos Y Mino Con 6. Con -1 Uso Todos Los Logicos, 8 De 8.
+        // Si Pongo Un Numero Positivo En El config.ini, Ese Numero Manda Tal Cual. Otro
+        // Negativo Que No Sea -1 Lo Trato Como 0, Que Es Lo Seguro. En Maquinas De 2 Logicos
+        // O Menos, Al Menos 1 Hilo.
+        int automaticos = hw > 2 ? int(hw) - 2 : 1;
+        int todos = hw > 0 ? int(hw) : 1;
+        threadCount_ = cfg_.threads > 0     ? cfg_.threads
+                       : cfg_.threads == -1 ? todos
+                                            : automaticos;
         threadCount_ = std::max(1, std::min(threadCount_, 256));
         engine_ = selectShaEngine(cfg_.engine);
         stats_.engineName = shaEngineName(engine_);
@@ -695,8 +786,29 @@ namespace m8ax
 #endif
         netThread_ = std::thread(&StratumMiner::netLoop, this);
         statsThread_ = std::thread(&StratumMiner::statsLoop, this);
+#ifdef _WIN32
+        const std::vector<int> ordenNucleos = ordenNucleosParaMineros();
+#endif
         for (int i = 0; i < threadCount_; i++)
+        {
             workers_.emplace_back(&StratumMiner::workerLoop, this, i);
+#ifdef _WIN32
+            // Mis Hilos Mineros A Prioridad Base 5, Como Prime95: Si Uso El PC
+            // Para Otra Cosa, El Minero Cede Y No Me Lo Deja Inutilizable, Y Si No
+            // Hay Nada Mas, Minan A Tope Igual. Que Minimizado No Lo Frene Windows
+            // Es Por El Aviso Que Doy Al Arrancar En El main, No Por Esto.
+            SetThreadPriority((HANDLE)workers_.back().native_handle(),
+                              THREAD_PRIORITY_BELOW_NORMAL);
+            // Cada Hilo Fijo A Su Nucleo, Como Hace Cpuminer: Si Windows Los Va
+            // Moviendo De Nucleo En Nucleo Se Pierde Cache Y Se Nota. Primero Los
+            // Fisicos Y Luego Los Hyperthread, Que Fijar A Los Logicos Seguidos
+            // Metia Dos Hilos En El Mismo Fisico Y Dejaba Otro Sin Minar. Si Hay
+            // Mas Hilos Que Logicos, O No He Podido Leer La Topologia, No Fijo Nada.
+            if (threadCount_ <= int(ordenNucleos.size()))
+                SetThreadAffinityMask((HANDLE)workers_.back().native_handle(),
+                                      DWORD_PTR(1) << ordenNucleos[i]);
+#endif
+        }
     }
 
     void StratumMiner::stop()
@@ -704,13 +816,15 @@ namespace m8ax
         if (!running_.exchange(false))
             return;
         closeSocket();
+        // Primero Paran Los Hilos Mineros, Que Son Los Que Saturan La CPU: Si Espero Antes A La
+        // Red Y A Las Estadisticas, Siguen Minando A Tope Mientras Cierro Y El PC No Responde.
+        for (auto &t : workers_)
+            if (t.joinable())
+                t.join();
         if (netThread_.joinable())
             netThread_.join();
         if (statsThread_.joinable())
             statsThread_.join();
-        for (auto &t : workers_)
-            if (t.joinable())
-                t.join();
         workers_.clear();
         // Winsock Se Deja Iniciado, Que Lo Comparte El Servidor Web
     }
@@ -798,8 +912,8 @@ namespace m8ax
         return true;
     }
 
-    // Log De Diagnostico Junto Al exe ( M8AX-Minero.Log ), Sin Wallet Completa, Sin Password Y Sin Tokens.
-    // Es Para Poder Mandarlo Si No Mina Y Ver Que Pasa.
+    // Mi Log Junto Al exe ( M8AX-Minero.Log ), Sin Wallet Completa, Sin
+    // Password Y Sin Tokens, Que Es Para Poder Mandarlo Si No Mina.
     std::string StratumMiner::maskedWallet() const
     {
         const std::string &w = cfg_.wallet;
@@ -836,12 +950,12 @@ namespace m8ax
             return cfg_.wallet;
         return cfg_.wallet + "." + effectiveWorker();
     }
-    // Dificultad Sugerida Segun El Hashrate: Hashes Por Share = Diff * 2^32, Asi Que Para Mas O Menos 1
-    // Share Cada 8 s, Diff = Hashrate * 8 / 2^32. 24 MH/s -> 0.0447, 1 MH/s ( Atom ) -> 0.00186, 500 MH/s
-    // -> 0.93. Con La Dificultad Baja Del Firmware ( 0.00015 ) Un PC Manda Unos 16 shares/s Y Hay Pools (
-    // Bitronics ) Que Asi Marcan 0 H/s; Sugiriendo Acorde Al PC, La Pool Ya Puede Calcular El Hashrate.
-    // Nunca Se Sugiere Por Debajo De La Dificultad Que La Pool Ya Impuso, Ni Por Debajo De 0.00015, Ni Mas
-    // De 16.
+    // La Dificultad Que Le Pido A La Pool Segun Mi Hashrate, Para Mas O
+    // Menos 1 Share Cada 8 s: Diff = Hashrate * 8 / 2^32. 24 MH/s Da
+    // 0.0447, 1 MH/s ( Atom ) 0.00186 Y 500 MH/s 0.93. Con La Dificultad
+    // Baja De Mi Firmware ( 0.00015 ) Un PC Manda Unos 16 Shares/s Y Hay
+    // Pools ( Bitronics ) Que Asi Te Marcan 0 H/s. Nunca Pido Menos De Lo
+    // Que La Pool Ya Me Ha Puesto, Ni Menos De 0.00015, Ni Mas De 16.
     double StratumMiner::computeSuggestedDifficulty() const
     {
         double hr = stats_.hashrate.load();
@@ -855,11 +969,10 @@ namespace m8ax
     }
     double StratumMiner::effectiveSubmitDifficulty() const
     {
-        // El Share Solo Se Envia Si Cumple La Mayor De: Dificultad Que La Pool
-        // Impuso Con set_difficulty, Dificultad Que Le Sugerimos ( Bitronics
-        // Puede Aplicarla Sin Avisar Con Otro set_difficulty: Enviando A La
-        // De La Pool, 0.0005, Con Sugerida 0.032, Casi Todo Salia Rechazado )
-        // Y El Suelo Aprendido De Rechazos Por Dificultad Baja.
+        // Un Share Solo Lo Mando Si Cumple Lo Mayor Entre Lo Que Me Ha Puesto
+        // La Pool, Lo Que Le He Pedido Yo ( Bitronics Lo Aplica Sin Avisar:
+        // Mandando A 0.0005 Con Pedida 0.032, Casi Todo Salia Rechazado ) Y
+        // Lo Que He Aprendido De Rechazos Por Dificultad Baja.
         double d = stats_.poolDifficulty.load();
         d = std::max(d, stats_.suggestedDifficulty.load());
         d = std::max(d, submitDiffFloor_.load());
@@ -916,7 +1029,6 @@ namespace m8ax
         std::strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", std::localtime(&t));
         f << ts << "  " << msg << "\n";
     }
-    // Lee Una Linea Con Timeout, Para El Handshake Secuencial Como El Firmware.
     bool StratumMiner::readLineTimeout(std::string &buffer, std::string &line, int timeoutMs)
     {
         auto deadline = std::chrono::steady_clock::now() +
@@ -977,9 +1089,6 @@ namespace m8ax
         return false;
     }
 
-    // Nombres Y User-Agent Del Subscribe, En Orden De Intento: Primero El Nombre Original Largo ( Con BARRA
-    // ) En Cualquier Pool, Y Si El Subscribe No Entra, Un Unico Reintento Por Ciclo De Conexion Con
-    // NerdMinerV2/<Version>.
     std::vector<std::string> subscribeUserAgents()
     {
         return {"NerdMinerV2-MvIiIaX.M8AX-----YouTube.Com-BARRA-M8AX/V10.03.77",
@@ -1010,10 +1119,11 @@ namespace m8ax
             return false;
         }
         logDiag("-> mining.subscribe id=1 UA=" + ua);
-        // Deadline Total De 15 s. Antes Eran 10 s Por Linea Y Maximo 20 Lineas, Asi Que 21 Notificaciones
-        // Antes Que La Respuesta Ya Lo Daban Por Perdido. Lo Que Llegue Mientras Tanto Se Procesa Con
-        // handleLine ( set_difficulty, Notify Y set_extranonce No Se Pierden ), Y Al Llegar El Extranonce1
-        // Se Rehace El Job Si El Notify Llego Antes.
+        // 15 s En Total Para Que Conteste. Antes Eran 10 s Por Linea Y 20
+        // Lineas Como Mucho, Y Con 21 Notificaciones Antes Que La Respuesta Ya
+        // Lo Daba Por Perdido. Lo Que Llegue Mientras Tanto Lo Proceso Igual
+        // ( set_difficulty, Notify... ), Y Si El Notify Llego Antes Que El
+        // Extranonce1, Rehago El Job.
         const auto deadline = std::chrono::steady_clock::now() +
                               std::chrono::seconds(15);
         std::string line;
@@ -1053,9 +1163,9 @@ namespace m8ax
 
     void StratumMiner::netLoop()
     {
-        // Se Autoriza Como wallet.worker ( Worker De config.ini, M8AX-PC Por Defecto ) Para Que En La Web
-        // De La Pool Se Vea El Nombre Y No Solo La Direccion BTC. Si La Pool Rechaza Ese Authorize, Se
-        // Reintenta Solo Con La Wallet ( Ver handleLine ), Para No Romper Pools Que No Acepten Worker.
+        // Me Autorizo Como wallet.worker ( El Worker Del config.ini, M8AX-PC
+        // Por Defecto ) Para Que En La Pool Se Vea Mi Nombre Y No Solo La
+        // Direccion. Si La Pool No Quiere Worker, Reintento Solo Con La Wallet.
         {
             std::lock_guard<std::mutex> lk(stats_.textMutex);
             stats_.workerName = effectiveWorker();
@@ -1068,10 +1178,9 @@ namespace m8ax
                 " Config " + cfg_.path);
         while (running_)
         {
-            // Handshake Secuencial Como El Firmware ( stratum.cpp ): Subscribe Id=1 Y ESPERAR Su Respuesta
-            // Antes De Autorizar. Primero El Nombre Original Largo ( Con BARRA ) En Cualquier Pool; Si El
-            // Subscribe No Entra, Un Unico Reintento Por Ciclo De Conexion ( Con TCP Nuevo ) Con
-            // NerdMinerV2/<Version>.
+            // Como En Mi Firmware: Primero Subscribe Id=1 Y Espero Su Respuesta,
+            // Luego Autorizo. Si Mi Nombre Largo No Entra, Reintento Con TCP
+            // Nuevo Y NerdMinerV2/<Version>.
             std::string buffer, line;
             bool subOk = false;
             bool tcpFailed = false;
@@ -1152,15 +1261,11 @@ namespace m8ax
                     (workerFallback_.load() ? " (Solo Wallet, Fallback)"
                                             : "." + effectiveWorker()));
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            // Sugerencia Inicial Acorde A Los Hilos, No La Baja Del
-            // Firmware ( 0.00015 ): En La CYD Eso Es Un Share Cada Poco,
-            // Pero En Un PC De 8 Hilos Son Decenas De Shares Por Segundo
-            // Durante Los Primeros 20 s, Hasta Que Entra La Adaptativa, Y
-            // La Pool Rechazaba La Mitad De Esa Rafaga Inicial. Con
-            // Hilos x 0.004 ( 8 Hilos -> 0.032, 1 Hilo Tipo Atom -> 0.004 )
-            // Se Arranca Ya En La Zona Buena Y La Adaptativa Afina Luego
-            // Con El Hashrate Real. El Umbral De Envio Usa Esta Misma
-            // Dificultad Desde El Principio ( effectiveSubmitDifficulty ).
+            // La Primera Dificultad La Pido Segun Mis Hilos, No La Baja De Mi
+            // Firmware ( 0.00015 ). En La CYD Eso Va Bien, Pero En Un PC De 8 Hilos
+            // Son Decenas De Shares Por Segundo Al Arrancar Y La Pool Rechazaba La
+            // Mitad. Con Hilos x 0.004 ( 8 Hilos, 0.032; 1 Hilo Tipo Atom, 0.004 )
+            // Arranco Ya Bien Y Luego Afino Con Mi Hashrate Real.
             suggestedDiff_ = std::max(0.00015, threadCount_ * 0.004);
             stats_.suggestedDifficulty = suggestedDiff_;
             {
@@ -1183,9 +1288,9 @@ namespace m8ax
             auto lastSuggestCheck = lastTx;
             while (running_)
             {
-                // Dificultad Adaptativa: Tras 20 s Conectado Y Con El Hashrate Estable, Si La Sugerencia
-                // Acorde Al PC Difiere x1.5 O Mas De La Vigente, Se Manda La Nueva. Asi Un Atom ( 1 MH/s
-                // Mas O Menos ) Sugiere 0.0019 Y Un I5 ( 24 MH/s ) 0.045, Sin Inundar La Pool De Shares.
+                // A Los 20 s, Con El Hashrate Ya Estable, Si La Dificultad Que Me Toca
+                // Difiere x1.5 O Mas De La Que Tengo, Mando La Nueva. Asi Un Atom Pide
+                // 0.0019 Y Mi i5 0.045, Sin Inundar La Pool De Shares.
                 if (std::chrono::steady_clock::now() - lastSuggestCheck >
                         std::chrono::seconds(10) &&
                     std::chrono::steady_clock::now() - connectedAt >
@@ -1243,9 +1348,9 @@ namespace m8ax
                                 false);
                         lastTx = std::chrono::steady_clock::now();
                     }
-                    // Socket Muerto? readLineTimeout Devuelve False Tambien En Timeout, Asi Que Se
-                    // Distingue En La Siguiente Vuelta Probando Con Un Recv No Bloqueante: Si La Pool
-                    // Cerro, Select Marcara Legible Y Recv Dara 0, Y Se Sale Por El Camino De Linea.
+                    // Socket Muerto? El Timeout Tambien Devuelve False, Asi Que Lo Miro En
+                    // La Siguiente Vuelta Con Un Recv Sin Bloquear: Si La Pool Cerro, Ahi
+                    // Se Ve Y Salgo.
                     continue;
                 }
                 if (!line.empty())
@@ -1268,13 +1373,11 @@ namespace m8ax
 
     void StratumMiner::handleLine(const std::string &line)
     {
-        // Primero Las Notificaciones De La Pool: Llevan "Method" Y Su Id Es Null. Buscar "\"Id\":1" Como
-        // Subcadena Confundia Las Respuestas A Shares Con Id 10-19 Con El Subscribe, Y Las De Id 20-29 Con
-        // El Authorize. Un Lio.
+        // Primero Las Notificaciones De La Pool, Que Llevan "Method". Buscar
+        // "\"Id\":1" A Secas Confundia Los Shares Con Id 10-19 Con El Subscribe
+        // Y Los De 20-29 Con El Authorize. Un Lio.
         if (isMethod(line, "mining.set_difficulty"))
         {
-            // Params [Dificultad], En El Orden De Campos Que Sea. La Dificultad Puede Venir Numerica O Como
-            // Cadena.
             double d = 0;
             JsonVal params;
             if (parseParams(line, params) && params.type == JsonVal::Arr &&
@@ -1323,12 +1426,12 @@ namespace m8ax
                     " Extranonce2_Size=" + std::to_string(extranonce2Size_.load()));
             std::lock_guard<std::mutex> lk(jobMutex_);
             if (job_.valid)
-                job_.seq = ++jobSeq_; // Rehacer La Coinbase Con El Extranonce Nuevo
+                job_.seq = ++jobSeq_;
             return;
         }
         if (isMethod(line, "mining.notify"))
         {
-            // El Array Params Se Parsea De Verdad. Contar Cadenas Sueltas Hasta El Final De La Linea
+            // El Params Lo Leo Como JSON De Verdad. Contar Cadenas Sueltas Hasta El Final De La Linea
             // Fallaba Con Bitronics, Que Manda Params Primero Y "Id"/"Method" Despues: Esas Claves Se
             // Colaban Como Cadenas Extra Y version/nbits/ntime ( 4 Bytes ) Acababan Contados Como Ramas
             // Merkle. Resultado: Cada Notify DESCARTADO Y Hashrate 0.
@@ -1370,9 +1473,6 @@ namespace m8ax
             job.version = hexToU32(nj.versionHex);
             job.nbits = hexToU32(nj.nbitsHex);
             job.ntime = hexToU32(nj.ntimeHex);
-            // Como El Firmware: currentPoolDifficulty Arranca En 0.00015. Pero
-            // El Umbral De Envio Es La Dificultad Efectiva ( Ver Arriba ): Si
-            // Le Sugerimos Mas A La Pool, No Se Envia Por Debajo De Eso.
             job.difficulty = effectiveSubmitDifficulty();
             job.valid = true;
             {
@@ -1401,10 +1501,9 @@ namespace m8ax
             }
             return;
         }
-        // Cualquier Otra Notificacion ( mining.ping, client.get_version, client.show_message,
-        // mining.set_version_mask... ) No Es La Respuesta Al Subscribe Ni A Nada Nuestro. Antes, Buscar El
-        // Primer Numero Tras "Id" Podia Convertir Su Id Null Mas Un Numero De Params En Una Falsa
-        // Respuesta. Durante La Espera Del Subscribe Se Deja Constancia En El Log.
+        // Cualquier Otra Notificacion ( mining.ping, client.get_version... )
+        // No Es Respuesta A Nada Mio. Antes Podia Colarse Como Respuesta Falsa
+        // Al Subscribe. Si Llega Esperando El Subscribe, Lo Dejo En El Log.
         {
             JsonVal top;
             if (parseTopJson(line, top))
@@ -1422,7 +1521,6 @@ namespace m8ax
                 }
             }
         }
-        // Respuestas A Peticiones Nuestras: Id Exacto ( Numerico O Cadena Numerica ) Y Sin "Method".
         int id = 0;
         std::string idError;
         if (!parseStratumResponseId(line, id, idError))
@@ -1434,9 +1532,8 @@ namespace m8ax
         }
         if (id == 1)
         {
-            // Respuesta Al Subscribe. La Cruda Se Guarda ( Truncada A 500, No Lleva Wallet Ni Secretos )
-            // Para Que El Log Diga Exactamente Que Mando La Pool, Y El Motivo Concreto Si Se Descarta.
-            // Parseo JSON De Verdad, Orden De Campos Libre.
+            // La Respuesta Al Subscribe La Guardo Tal Cual ( Cortada A 500, Sin
+            // Wallet Ni Secretos ) Para Que En El Log Se Vea Que Mando La Pool.
             logDiag("<- Subscribe Respuesta Cruda: " + line.substr(0, 500) +
                     (line.size() > 500 ? "...[Truncada]" : ""));
             SubscribeResult sub;
@@ -1491,8 +1588,8 @@ namespace m8ax
             }
             else if (!workerFallback_.load())
             {
-                // La Pool No Acepta wallet.worker: Se Reintenta Solo Con La Wallet, Como El Firmware, Y Se
-                // Recuerda Para Esta Sesion ( El Submit Tambien Ira Solo Con Wallet ).
+                // La Pool No Acepta wallet.worker: Reintento Solo Con La Wallet, Como
+                // En Mi Firmware, Y Me Acuerdo Para Esta Sesion.
                 workerFallback_ = true;
                 {
                     std::lock_guard<std::mutex> lk(stats_.textMutex);
@@ -1519,8 +1616,7 @@ namespace m8ax
             return;
         }
         if (id == 3)
-            return; // Respuesta Al suggest_difficulty: Nada Que Hacer
-        // Respuestas A Shares: {"Id":N,"Result":true/false,...}
+            return;
         {
             std::lock_guard<std::mutex> lk(pendingMutex_);
             auto it = std::find_if(pendingShareIds_.begin(), pendingShareIds_.end(),
@@ -1530,9 +1626,8 @@ namespace m8ax
             {
                 bool is32bit = it->second;
                 pendingShareIds_.erase(it);
-                // A La Consola, Como Mucho 1 Evento De Share Cada 2 s ( Con La Dificultad Baja Inicial
-                // Pueden Ser Unos 16/s ). El Fichero De Diagnostico Los Guarda Todos, Y Los 32-Bit Siempre
-                // Se Cuentan.
+                // A La Consola Como Mucho 1 Share Cada 2 s, Que Al Arrancar Pueden Ser
+                // Unos 16/s. En Mi Log Van Todos, Y Los De 32 Bits Se Cuentan Siempre.
                 static auto lastShareConsole = std::chrono::steady_clock::now() -
                                                std::chrono::seconds(60);
                 bool shareToConsole =
@@ -1544,7 +1639,7 @@ namespace m8ax
                 {
                     stats_.sharesAccepted++;
                     if (is32bit)
-                        stats_.shares32bit++; // completedShares, Como El Firmware
+                        stats_.shares32bit++;
                     stats_.lastShareEpoch = nowEpoch();
                     logDiag("<- Share Aceptado id=" + std::to_string(id) +
                                 " Aceptados=" + std::to_string(stats_.sharesAccepted.load()) +
@@ -1560,9 +1655,9 @@ namespace m8ax
                     stats_.sharesRejected++;
                     // El Motivo Que Devuelve La Pool, Entero En El Log: Sin El
                     // No Hay Forma De Saber Si Es Dificultad Baja, Job Viejo,
-                    // Duplicado O Que. Y Si Es Dificultad Baja, Se Aprende:
-                    // El Suelo De Envio Se Dobla Para No Seguir Mandando
-                    // Shares Que La Pool Va A Tirar.
+                    // Duplicado O Que. Y Si Es Dificultad Baja, Lo Aprendo: Doblo Mi
+                    // Suelo De Envio Para No Seguir Mandando Shares Que La
+                    // Pool Va A Tirar.
                     std::string low = line;
                     for (char &ch : low)
                         ch = char(std::tolower((unsigned char)ch));
@@ -1601,9 +1696,9 @@ namespace m8ax
     void StratumMiner::submitShare(const Job &job, uint32_t extranonce2, uint32_t ntime,
                                    uint32_t nonce, double shareDiff, bool is32bit)
     {
-        // Sin Respuesta Al Subscribe Aun No Hay Extranonce1: Un Notify Que Llego Antes Se Mina Ya, Pero Sus
-        // Shares Saldrian Invalidos. Se Descartan En Silencio ( No Cuentan Como Enviados ) Hasta Que Entre
-        // El Subscribe.
+        // Sin Respuesta Al Subscribe Todavia No Tengo Extranonce1. Si Llega Un
+        // Notify Antes, Lo Mino Igual Pero Esos Shares No Los Mando, Que
+        // Saldrian Mal.
         if (!subscribeDone_.load())
             return;
         // Job Ya Sustituido Por Otro Notify ( clean_jobs ): Ese Share La Pool
@@ -1628,7 +1723,7 @@ namespace m8ax
         if (shareDiff < effectiveSubmitDifficulty())
             return;
         const int en2Size = extranonce2Size_.load();
-        const std::string user = userName(); // wallet.worker O Solo Wallet, Segun La Pool
+        const std::string user = userName();
         uint8_t en2[16] = {0};
         for (int i = 0; i < en2Size && i < 16; i++)
             en2[i] = uint8_t(extranonce2 >> (8 * (en2Size - 1 - i)));
@@ -1723,6 +1818,13 @@ namespace m8ax
         uint32_t nonce = uint32_t(index);
         while (running_)
         {
+            // Fuera De Mi Horario No Mino Nada: Duermo A Trozos Cortos Mirando Si Vuelve
+            // El Horario O Si Toca Parar, Y La CPU Queda Libre Para Lo Que Sea.
+            if (paused_)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
             uint64_t seq = jobSeq_.load();
             if (seq != seenSeq || !haveWork)
             {
@@ -1740,18 +1842,23 @@ namespace m8ax
                 nonce = uint32_t(index);
                 rebuild();
             }
-            // Bloque De Trabajo: 65536 Nonces Antes De Mirar Si Hay Job Nuevo. Cada Hilo Prueba Los Nonces
-            // Index, Index+Hilos, Index+2*Hilos... Y El Motor ( SHA-NI, AVX2 x8, SSE2 x4 O Escalar ) Los
-            // Procesa Por Lotes De 64 Sin Duplicar Ninguno Entre Hilos.
+            // 65536 Nonces Antes De Mirar Si Hay Job Nuevo. Cada Hilo Prueba Los
+            // Suyos ( Index, Index+Hilos, Index+2*Hilos... ) Y Mi Motor Los
+            // Procesa Por Lotes, Sin Que Dos Hilos Prueben El Mismo.
             const int kBatch = 65536;
             const int kChunk = 64;
+            // Los Hashes Se Apuntan Cada 1024, No Al Final De Los 65536: Apuntando Solo Al
+            // Final, Con Prioridad Baja Y Usando El PC El Contador Entraba A Trompicones Y El
+            // Hashrate De Pantalla Tardaba En Recuperarse Tras Un Bajon. Un Atomic Cada 1024
+            // Hashes No Cuesta Nada Al Lado De Minarlos.
+            int hashesSinApuntar = 0;
             uint32_t nonces[kChunk];
             uint8_t hashes[kChunk][32];
-            for (int done = 0; done < kBatch && running_; done += kChunk)
+            for (int done = 0; done < kBatch && running_ && !paused_; done += kChunk)
             {
                 if (uint64_t(nonce) + uint64_t(kChunk) * uint32_t(threadCount_) >
                     0xFFFFFFFFull)
-                { // Vuelta Completa: Extranonce2 Nuevo
+                {
                     extranonce2 = extranonce2Counter_.fetch_add(1);
                     nonce = uint32_t(index);
                     rebuild();
@@ -1767,17 +1874,25 @@ namespace m8ax
                          hashMeetsDifficulty(hashes[i], job.difficulty)))
                     {
                         double diff = double(hashDifficulty(hashes[i]));
-                        // Is32bit Del Firmware ( mining.cpp:741 ): Hash[29]==0 Y Hash[28]==0. Mismo Orden
-                        // De Bytes Aqui: Hash[31] Es El Mas Significativo ( Ver hashTop64 En Sha256.hpp ) Y
-                        // Hash[0] El Menos, Igual Que Res->Hash Del Firmware. Solo Suma A Shares32bit Si La
-                        // Pool Lo Acepta ( handleLine ), Como El Shares++ Del Firmware.
+                        // Mi Share De 32 Bits, Como En Mi Firmware: Hash[29]==0 Y
+                        // Hash[28]==0. Solo Suma Si La Pool Lo Acepta, Como Mi Shares++ De La
+                        // Placa.
                         submitShare(job, extranonce2, job.ntime, nonces[i], diff,
                                     hashes[i][29] == 0 && hashes[i][28] == 0);
                     }
                 }
                 nonce += uint32_t(kChunk * threadCount_);
+                hashesSinApuntar += kChunk;
+                if (hashesSinApuntar >= 1024)
+                {
+                    stats_.totalHashes.fetch_add(uint64_t(hashesSinApuntar),
+                                                 std::memory_order_relaxed);
+                    hashesSinApuntar = 0;
+                }
             }
-            stats_.totalHashes.fetch_add(kBatch, std::memory_order_relaxed);
+            if (hashesSinApuntar > 0)
+                stats_.totalHashes.fetch_add(uint64_t(hashesSinApuntar),
+                                             std::memory_order_relaxed);
         }
     }
 
@@ -1789,15 +1904,31 @@ namespace m8ax
         // Daba Un MAX Falso De Cientos De MH/s Que Se Quedaba Guardado.
         uint64_t lastHashes = stats_.totalHashes.load();
         auto lastTime = std::chrono::steady_clock::now();
-        // Ventana De 10 s Para El MAX/MIN: Un Pico De 1 s No Es Hashrate, Es
-        // Ruido De Medida. Y Solo Se Apunta Tras 10 s Seguidos Minando, Que
-        // El Arranque ( Hilos Entrando, Pool Conectando ) No Es Ni MAX Ni MIN.
+        // El MAX/MIN Con Ventana De 10 s: Un Pico De 1 s No Es Mi Hashrate, Es
+        // La Medida Que Salta. Y Solo Apunto Tras 10 s Minando, Que El
+        // Arranque No Es Ni MAX Ni MIN.
         std::deque<std::pair<std::chrono::steady_clock::time_point, uint64_t>>
             ventana;
         int segundosMinando = 0;
         while (running_)
         {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            // Duermo A Trozos De 100 ms Mirando Si Toca Parar: De Un Tirón De 1 Segundo, Al
+            // Cerrar El Programa Tocaba Esperar A Que Este Hilo Despertara Para Poder Salir.
+            for (int i = 0; i < 10 && running_; i++)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!running_)
+                break;
+            // Fuera De Horario Mi Hashrate Es Cero Y Limpio La Ventana Del
+            // MAX/MIN, Que Si No Al Volver Salen Picos Falsos.
+            if (paused_)
+            {
+                stats_.hashrate = 0;
+                lastHashes = stats_.totalHashes.load();
+                lastTime = std::chrono::steady_clock::now();
+                ventana.clear();
+                segundosMinando = 0;
+                continue;
+            }
             auto now = std::chrono::steady_clock::now();
             double secs = std::chrono::duration<double>(now - lastTime).count();
             uint64_t hashes = stats_.totalHashes.load();
@@ -1813,7 +1944,10 @@ namespace m8ax
             }
             double rate = double(hashes - lastHashes) / secs;
             double prev = stats_.hashrate.load();
-            stats_.hashrate = prev == 0 ? rate : prev * 0.6 + rate * 0.4;
+            // Mi Media: Lo Nuevo Pesa 0,75 Y Lo De Antes 0,25. Tras Un Bajon Por
+            // Usar El PC, En 1 Segundo Ya Marca El 75% De Lo Real Y En 3 Casi Todo,
+            // Sin Saltar Como Loco. El MAX/MIN Sigue Con Su Ventana De 10 s.
+            stats_.hashrate = prev == 0 ? rate : prev * 0.25 + rate * 0.75;
             if (rate > 0)
             {
                 segundosMinando++;
@@ -1860,5 +1994,4 @@ namespace m8ax
             lastTime = now;
         }
     }
-
-} // Fin De Namespace M8ax
+}

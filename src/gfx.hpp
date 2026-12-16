@@ -9,8 +9,7 @@
 #endif
 #include <windows.h>
 #else
-// Para Que El Selftest Nativo ( Linux ) Pueda Incluir Esta Cabecera Y
-// Probar La Capa De Fondo Sin Windows. En El exe Van Los De Verdad.
+// Para Que El Selftest Pueda Probar La Capa De Fondo Sin Windows.
 struct HWND__;
 struct HDC__;
 struct HBITMAP__;
@@ -40,7 +39,7 @@ namespace m8ax
     };
     static inline uint32_t rgb(Color c) { return (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | c.b; }
     static inline Color col(uint8_t r, uint8_t g, uint8_t b) { return {r, g, b}; }
-    // Color RGB565 Tal Cual Lo Usa El Firmware Original ( TFT_eSPI ): 0xF800 Rojo, Y Asi Todos.
+    // RGB565 Tal Cual Lo Usa El Firmware Original ( TFT_eSPI ).
     static inline Color c565(uint16_t v)
     {
         return col(uint8_t(((v >> 11) & 0x1F) * 255 / 31),
@@ -69,17 +68,9 @@ namespace m8ax
         HDC dc() const { return memDc_; }
         uint32_t *pixels() { return bits_; }
 
-        // ---- Capa De Fondo En Alta Resolucion ----
-        // Los Fondos Son Arrays RGB565 De 320x170/320x70: Al Ampliarlos A
-        // Ventana Grande Se Quedan Cortos. Por Eso El Framebuffer Lleva Una
-        // Mascara: Que Pixeles Son Fondo Original SIN Tocar Encima Y De Que
-        // Imagen Vienen. Al Presentar, Main Sustituye Esos Pixeles Por La
-        // Imagen Pre-Escalada x4 Con Lanczos ( Ver images.cpp ) Y Deja El
-        // Dibujo De Encima ( Juegos, Barras, LEDs, El Borrado Del KH Impreso )
-        // Tal Cual, Nitido, Sin Emborronarlo Con El Fondo. La Letra Ya Iba
-        // Aparte En Su Capa Nitida. Limite Honesto: De 320 px No Salen
-        // 1280 De Detalle Real, Solo Una Ampliacion Limpia Sin Bloques Ni
-        // Bandas De Color Del RGB565.
+        // Mascara De Fondo Sin Tocar: Al Presentar, Main Pone Ahi La Imagen x4 De
+        // images.cpp Y Lo Dibujado Encima Lo Deja Tal Cual. De 320 px No Salen 1280
+        // De Detalle Real, Solo Sale Limpio, Sin Bloques Ni Bandas Del RGB565.
         struct BgPlacement
         {
             int img, x, y, w, h;
@@ -89,8 +80,6 @@ namespace m8ax
             std::fill(bgMask_.begin(), bgMask_.end(), uint8_t(0));
             bgPlacements_.clear();
         }
-        // Lo Llama drawImage Al Pintar Un Fondo: Esos Pixeles Quedan Marcados
-        // Como Fondo De Esa Imagen Hasta Que Algo Dibuje Encima.
         void noteBackgroundImage(int img, int x, int y, int w, int h)
         {
             if (bgPlacements_.size() >= 250)
@@ -129,7 +118,7 @@ namespace m8ax
             if (x >= 0 && x < FB_W && y >= 0 && y < FB_H)
             {
                 bits_[y * FB_W + x] = rgb(c);
-                bgMask_[y * FB_W + x] = 0; // Dibujado Encima: Ya No Es Fondo
+                bgMask_[y * FB_W + x] = 0;
             }
         }
         uint32_t getPixel(int x, int y) const
@@ -145,8 +134,8 @@ namespace m8ax
             int x1 = std::min(FB_W, x + w), y1 = std::min(FB_H, y + h);
             for (int yy = y0; yy < y1; yy++)
             {
-                for (int xx = x0; xx < x1; xx++)
-                    bits_[yy * FB_W + xx] = v;
+                // std::fill Por Filas: Se Convierte En Relleno Por Bloques.
+                std::fill(bits_ + yy * FB_W + x0, bits_ + yy * FB_W + x1, v);
                 std::fill(bgMask_.begin() + yy * FB_W + x0,
                           bgMask_.begin() + yy * FB_W + x1, uint8_t(0));
             }
@@ -305,29 +294,41 @@ namespace m8ax
                 line(x0, y0 + i, x1, y1 + i, c);
             }
         }
-        // Texto Con Fuente GDI ( Segoe UI Bold, Mas Legible Que Consolas A Tamanos Pequenos Y Mas Estrecha:
-        // Lo Que Cabia Sigue Cabiendo ). Size Es El Alto Aproximado En Pixeles Del Framebuffer.
         void text(int x, int y, const std::string &s, int size, Color c,
                   int align = 0); // 0 Izquierda, 1 Centro ( x Es El Centro ), 2 Derecha
         int textWidth(const std::string &s, int size);
-        // Capa De Texto Nitido: Si Esta Activa, Text() No Dibuja En El Framebuffer 320x240 ( Donde La Letra
-        // De 8 px Escalada x4 Se Ve A Bloques ), Sino Que Encola El Texto Y Main Lo Dibuja Despues Del
-        // Escalado, A La Resolucion Real De La Ventana Y Con Antialiasing, Sobre El Bitmap Offscreen Del
-        // Doble Buffer. Nunca Directo A Pantalla: Eso, Junto Al Borrado Negro Previo, Era El Parpadeo. Las
-        // Imagenes Y Fondos Se Escalan Suaves ( HALFTONE ) Y La Letra Queda Nitida Encima. Sin Capa (
-        // Selftest Y Demas ) Text() Dibuja Como Antes.
+        // Si Esta Activa, Text() Encola Y Main Dibuja La Letra Despues De Escalar,
+        // A Resolucion De Ventana. Directo A Pantalla Nunca: Eso Era El Parpadeo.
+        // Sin Capa, Text() Dibuja En El Framebuffer Como Antes.
         void beginTextOverlay(bool on)
         {
             overlayOn_ = on;
             textQueue_.clear();
         }
         bool textOverlayOn() const { return overlayOn_; }
-        // Dibuja La Cola En Hdc, El Offscreen Del Doble Buffer De Main, Ya Con La Imagen Escalada: (Ox,Oy)
-        // Es El Origen Del Framebuffer Escalado, Scale Los px De Ventana Por px De Framebuffer Y Brightness
-        // Va De 0 A 1.
+        // Si La Cola Y El Framebuffer No Cambiaron, Main Ni Recompone Ni Repinta
+        // La Letra. Esa CPU Va Para Minar.
+        uint64_t textQueueHash() const
+        {
+            uint64_t h = 1469598103934665603ull;
+            auto mezcla = [&h](uint64_t v)
+            {
+                h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+            };
+            mezcla(textQueue_.size());
+            for (const TextCmd &t : textQueue_)
+            {
+                mezcla(uint64_t(uint32_t(t.x)) | (uint64_t(uint32_t(t.y)) << 32));
+                mezcla(uint64_t(uint32_t(t.size)) |
+                       (uint64_t(uint32_t(t.align)) << 16) |
+                       (uint64_t(rgb(t.c)) << 32));
+                for (unsigned char c : t.s)
+                    mezcla(c);
+            }
+            return h;
+        }
         void flushTextOverlay(HDC hdc, int ox, int oy, double scale,
                               double brightness);
-        // Dibuja Encogiendo La Fuente Hasta Que El Texto Quepa En maxWidth px.
         void textFit(int x, int y, const std::string &s, int size, Color c,
                      int align, int maxWidth)
         {
@@ -344,7 +345,6 @@ namespace m8ax
         uint32_t *bits_ = nullptr;
         HFONT fonts_[64] = {nullptr};
         HFONT fontFor(int size);
-        // Fuentes De La Capa Nitida, Por Alto En px De Ventana ( De 8*Scale A 60*Scale )
         std::map<int, HFONT> overlayFonts_;
         HFONT overlayFontFor(int pxSize);
         struct TextCmd
@@ -359,4 +359,4 @@ namespace m8ax
         std::vector<BgPlacement> bgPlacements_;
     };
 
-} // Fin De Namespace M8ax
+}

@@ -10,9 +10,9 @@ rem      Para El Escritorio Con C++ Al Instalar ). Vale El Visual Studio
 rem      Normal O Las Build Tools, Lo Que Haya.
 rem   2. CMake, En El PATH O En C:\Utilidades-Pc\cmake-*\bin, Que Este
 rem      .bat Lo Busca En Los Dos Sitios.
-rem Nada Mas: Sin Librerias Externas Que Instalar, Todo Va En El Codigo.
-rem Y El Exe Que Sale Es Standalone: Se Lo Pasas A Quien Sea Y Funciona
-rem Sin Instalar Nada, Solo Su config.ini Al Lado Con Su Wallet.
+rem Nada Mas: Sin Librerias Externas Que Instalar, Todo Va En Mi Codigo.
+rem Y El Exe Sale Solo: Se Lo Pasas A Quien Sea Y Funciona Sin Instalar
+rem Nada, Solo Su config.ini Al Lado Con Su Wallet.
 setlocal
 cd /d %~dp0
 rem M8AX - Primero Busco CMake En El PATH, Que Es Lo Normal.

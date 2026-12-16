@@ -1,4 +1,4 @@
-// M8AX - Servidor Web Local Como El Del Firmware CYD, Mismas Rutas Cortas:
+// M8AX - Servidor Web Local Como El De Mi Firmware CYD. Uso Las Mismas Rutas Cortas:
 //   /          Estado + Controles + Gestor Del SSD ( Disco )
 //   /f?P=      Descargar O Ver Fichero Del SSD    /x  Borrar ( POST )
 //   /u         Subir Fichero Al SSD ( POST )       /s?N=  Cambiar Pantalla ( POST )
@@ -44,4 +44,4 @@ namespace m8ax
         std::thread thread_;
     };
 
-} // Fin De Namespace M8ax
+}

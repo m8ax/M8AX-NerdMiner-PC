@@ -88,16 +88,14 @@ namespace m8ax
                                    const std::string & = "") { return ""; }
 #endif
 
-    // GET HTTP Directo Por IPv4 Y Sin Proxy, Como El HTTPClient Del ESP32 ( La CYD No Tiene IPv6 Ni Proxy
-    // Del Sistema ). WinHTTP Con WINHTTP_ACCESS_TYPE_DEFAULT_PROXY Podia Salir Por El Proxy De Windows O
-    // Por IPv6, Y ip-Api Situaba Esa Otra IP En Otra Ciudad: La Luna Salia 21 Min Antes Que En La CYD
-    // Estando En La Misma Casa. Para Geolocalizar Se Usa Solo Esto.
+    // GET Directo Por IPv4 Y Sin Proxy, Como La CYD. Con Proxy O IPv6 ip-Api
+    // Me Situaba En Otra Ciudad Y La Luna Salia 21 Min Antes.
     static std::string httpGetDirectoIpv4(const std::string &host,
                                           const std::string &path)
     {
 #ifdef _WIN32
         addrinfo hints{};
-        hints.ai_family = AF_INET; // Solo IPv4, Como La CYD
+        hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_STREAM;
         addrinfo *res = nullptr;
         if (getaddrinfo(host.c_str(), "80", &hints, &res) != 0 || !res)
@@ -148,10 +146,8 @@ namespace m8ax
     }
 
 #ifdef _WIN32
-    // Ultimos 4 Digitos Hex ( En Mayusculas ) De La MAC Real De La Tarjeta De Red Activa, Como El Firmware
-    // ESP32 Con WiFi.macAddress(). Se Elige El Adaptador Levantado, Que No Sea Loopback Y Con MAC De 6
-    // Bytes O Mas, Prefiriendo El Que Tiene Puerta De Enlace Y Unicast IPv4 ( La Red De Verdad ). Si
-    // Ninguno Los Tiene Vale Cualquier Adaptador Fisico Levantado, Y Si No Hay Ninguno, "PC00".
+    // Ultimos 4 Hex De La MAC Real, Como WiFi.macAddress() En Mi Firmware.
+    // Prefiero El Adaptador Con Puerta De Enlace. Si No Hay Ninguno, "PC00".
     static std::string mac4Real()
     {
         ULONG size = 15000;
@@ -217,9 +213,8 @@ namespace m8ax
     }
 #endif
 
-    // RAM Del PC Para La Pantalla 1, Donde El Firmware Ponia El Heap. En Windows, GlobalMemoryStatusEx:
-    // ullAvailPhys Es La RAM Disponible, La "Libre" Que Ensena El Administrador De Tareas. En Linux (
-    // Selftest ), MemAvailable/MemTotal De /proc/meminfo Y, Si No, Sysinfo().
+    // RAM Para La Pantalla 1. En Windows GlobalMemoryStatusEx, En Linux
+    // /proc/meminfo Y Si No, Sysinfo().
     static void leerRamMB(uint64_t &libreMB, uint64_t &totalMB)
     {
         libreMB = 0;
@@ -351,8 +346,7 @@ namespace m8ax
         }
         return "";
     }
-    // IP LAN Del PC, Para La Pantalla Mensaje Y La Web: La Primera IPv4 Del Nombre Del Equipo Que No Sea
-    // Loopback Ni Link-Local. "" Si No Hay Ninguna.
+    // Primera IPv4 Que No Sea Loopback Ni Link-Local, O "" Si No Hay.
     static std::string getLocalIp()
     {
 #ifdef _WIN32
@@ -454,7 +448,6 @@ namespace m8ax
         int tick = 0;
         while (running_)
         {
-            // RAM Libre Y Total Para La Pantalla 1, En Cada Tick ( Unos 10 s ).
             state_.ramLibreMB.store(leerRamLibreMB());
             state_.ramTotalMB.store(leerRamTotalMB());
             if (tick % 6 == 0)
@@ -469,8 +462,7 @@ namespace m8ax
                 fetchWeather();
                 fetchQuote();
             }
-            // Noticias Cada 10 Min, Pero Si Aun No Ha Llegado Ninguna ( La Pantalla 16 Sale Con El Lema De
-            // Reserva ) Se Reintenta Cada 60 s En Vez De Esperar 10 Min Con El Lema Fijo.
+            // Noticias Cada 10 Min, Pero Sin Ninguna Reintento Cada 60 s.
             bool sinNoticias;
             {
                 std::lock_guard<std::mutex> lk(data_.mutex);
@@ -517,7 +509,6 @@ namespace m8ax
             prices.emplace_back(sym, price);
             changes.emplace_back(sym, change);
         }
-        // Historial De 24 H De BTC, Velas De 1 Hora.
         std::string klines = httpRequest(
             "api.binance.com",
             "/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=24", true);
@@ -531,7 +522,6 @@ namespace m8ax
                 p = klines.find('[', p);
                 if (p == std::string::npos)
                     break;
-                // Saltar A La Cuarta Cadena, El Close.
                 size_t q = p;
                 std::string close;
                 for (int i = 0; i < 5; i++)
@@ -553,7 +543,6 @@ namespace m8ax
                     break;
             }
         }
-        // BTC En Euros.
         std::string eur = httpRequest("api.binance.com",
                                       "/api/v3/ticker/price?symbol=BTCEUR", true);
         double btcEur = 0;
@@ -644,13 +633,9 @@ namespace m8ax
 
     void NetDataService::fetchWeather()
     {
-        // Localidad Y Zona Horaria EXACTAMENTE Como El Firmware, Automatico Para Cualquier Sitio: La Gente
-        // Es De Diferentes Sitios Y Nada De Fijar Coordenadas. 1. getPublicIP(): http://api.ipify.org (
-        // IPv4 Publica ). 2. wxGeo()/obtenerCiudadYTemperatura():
-        // ip-api.com/json/<ip>?Fields=status,City,Lat,Lon&Lang=es. 3. obtenHoraPorIP(): ipwho.is/<ip>,
-        // timezone.utc ( Solo Horas ). Todo Directo Por IPv4 Y Sin Proxy, Como El ESP32; Con WinHTTP (
-        // Proxy Del Sistema O IPv6 ) ip-Api Veia Otra IP Y Otra Ciudad. La Localidad Se Refresca Cada 6 H,
-        // Como WX_GEO_REFRESCO_MS, Y El Clima Sigue Cada 10 Min Con El Lugar Guardado.
+        // Localidad Como En Mi Firmware, Automatica: ipify Para La IP Publica,
+        // ip-api Para Ciudad Y lat/lon, ipwho.is Para La Zona Horaria.
+        // Todo Por IPv4 Sin Proxy. La Refresco Cada 6 H, El Clima Cada 10 Min.
         double lat = 0, lon = 0;
         std::string city, publicIp;
         int utcOffset = 999;
@@ -728,8 +713,7 @@ namespace m8ax
                 utcOffset = geoUtcOffset_;
             }
         }
-        // [Lugar] En config.ini Queda Solo Como Opcion No Anunciada, Igual Que WX_LAT_FIJA ( 999 =
-        // Automatico ) En El Firmware. No Hace Falta Tocarlo.
+        // [Lugar] En config.ini Es Opcion No Anunciada. Va Solo, No Lo Toques.
         if (cfg_.lugarFijo())
         {
             lat = cfg_.latFija;
@@ -803,7 +787,6 @@ namespace m8ax
         if (daily != std::string::npos)
         {
             jsonNum(body, "\"uv_index_max\"", uv, daily);
-            // Maximas Y Minimas De Los Proximos Dias.
             auto parseArray = [&](const char *key)
             {
                 std::vector<double> vals;
@@ -887,9 +870,8 @@ namespace m8ax
 
     void NetDataService::fetchQuote()
     {
-        // Pantalla 17: getQuote() Del Firmware Pide https://dummyjson.com/quotes/random ( {"Quote": "...",
-        // "Author": "..."} ), Hasta 5 Intentos, Y Solo Si Falla De Verdad Sale El Lema De Reserva. Aqui
-        // Igual, En El Hilo De Red; La Pantalla Lee MarketData::quote Ya Formateada.
+        // Cita De Dummyjson, Hasta 5 Intentos Como getQuote() En Mi Firmware.
+        // Solo Si Falla De Verdad Sale El Lema De Reserva.
         static const char *RESERVA =
             "ERROR AL OBTENER LA CITA... Mi Lema Es - ( ... Por Muchas Vueltas "
             "Que Demos, Siempre Tendremos El Culo Atras ... )\n\n- M8AX";
@@ -926,12 +908,8 @@ namespace m8ax
 
     void NetDataService::fetchNews()
     {
-        // obtenerNoticias() Del Firmware: 9 Feeds RSS De Cointelegraph, Se Empieza Por Uno Al Azar Y Se
-        // Prueban Todos Hasta Que Uno Da Titulares. De Cada <Item> Se Coge El <Title> ( Con CDATA ) Y Se
-        // Salta El Titulo Del Canal, "Cointelegraph.com News". Antes El Port Pedia Un Unico Feed De
-        // CoinDesk, Sin Reintentos Ni Log: Si Ese Feed Fallaba En El PC, data.news Quedaba Vacio Para
-        // Siempre Y La Pantalla 16 Salia Siempre Con El Lema De Reserva. Aqui Se Guardan Hasta 12 Titulares
-        // Y Scr15 Los Rota De 5 En 5 Cada 61 s, Como El Original Repedia Noticias Cada Mas De 60 Llamadas.
+        // 9 Feeds RSS De Cointelegraph, Empiezo Por Uno Al Azar, Como En Mi
+        // Firmware. Guardo 12 Titulares Y Se Rotan De 5 En 5 Cada 61 s.
         static const char *feeds[] = {
             "/rss", "/rss/tag/altcoins", "/rss/tag/defi",
             "/rss/tag/regulation", "/rss/tag/bitcoin",
@@ -1015,21 +993,19 @@ namespace m8ax
                        std::to_string(mejor.size()) + " Titulares)");
             return;
         }
-        // Sin Noticias Nuevas Se Conservan Las Anteriores Si Las Hay. El Lema De Reserva Solo Sale Si Nunca
-        // Llego Ninguna.
+        // Sin Noticias Nuevas Dejo Las Anteriores.
         state_.log("M8AX - Ningun Feed Ha Dado Noticias (Cointelegraph)");
     }
 
     void NetDataService::maybeSendTelegram()
     {
-        // Igual Que El Firmware: Primer Mensaje Tras El Intervalo Desde El Arranque, Y Luego Cada
-        // Intervalo. Sin Comandos Entrantes, Solo Envio.
+        // El Primer Mensaje Al Pasar El Intervalo Desde El Arranque, Como En Mi Firmware.
         int minutes = clampTelegramMinutes(state_.telegramMinutes.load());
         int64_t interval = int64_t(minutes) * 60;
         int64_t now = nowEpoch();
         if (state_.telegramIntervalChanged.exchange(false))
         {
-            lastTelegram_ = now; // La Cuenta Empieza De Nuevo, Como En La Web Del Firmware
+            lastTelegram_ = now;
             telegramFailures_ = 0;
             state_.log("M8AX - Telegram / SSD Ahora Cada " + std::to_string(minutes) + " Minutos");
             return;
@@ -1111,15 +1087,14 @@ namespace m8ax
         d.cifrasSeed = rd();
         d.urlIndex = int(rd() % 6);
 #ifdef _WIN32
-        d.mac4 = mac4Real(); // MAC Real Del Adaptador Activo, No El Nombre Del PC
+        d.mac4 = mac4Real();
 #endif
         std::string msg = buildTelegramMessage(d);
         cifrasGame_ = d.cifrasGame;
         cifrasHits_ = d.cifrasHits;
         cifrasMisses_ = d.cifrasMisses;
 
-        // En El PC La "SD" Es El SSD O Disco Junto Al exe: Se Graba Siempre, Haya Telegram Configurado O
-        // No, Igual Que Con La microSD Puesta.
+        // Grabo Siempre En El SSD, Haya Telegram Configurado O No.
         bool saved = sd_.guardaTelegram(msg);
         state_.log(saved ? "M8AX - Telegram Guardado En El SSD ( -M8AX-NerdMinerV2-PG-M8AX-Logs )..."
                          : "M8AX - No Se Pudo Guardar En El SSD (Disco)");
@@ -1156,4 +1131,4 @@ namespace m8ax
         }
     }
 
-} // Fin De Namespace M8ax
+}

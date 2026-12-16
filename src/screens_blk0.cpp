@@ -1,12 +1,9 @@
-// M8AX - Pantallas 0 A 9, Calcadas De Mi Firmware
-// ( Esp23_2432s028r.cpp ): Mismos Textos, Coordenadas, Colores RGB565
-// Y Tamanos. Nada De Cabeceras Ni Pies Inventados; La Barra Inferior
-// Es La Original ( printPoolData -> Scr::bottomBar ) Donde Mi Firmware
-// La Llama, Que En Este Bloque Es En Las Diez Pantallas.
-// Fuentes, Para No Liarse: render.setFontSize(N) = N px; TFT Font1
-// Tam1=8, Tam2=16, Tam3=24; Font2 Tam1=16, Tam2=32; FSSB9 ~16 px;
-// FF23 ~32 px; FF24 Tam2 ~60 px. Ojo, La Fuente Del PC Es Segoe UI
-// Bold, No La De La CYD, Y Eso Luego Se Nota En Los Rellenos.
+// M8AX - Pantallas 0 A 9, Como En Mi Firmware ( Esp23_2432s028r.cpp )
+// Mismos Textos, Coordenadas Y Colores. La Barra De Abajo Es printPoolData,
+// Aqui Scr::bottomBar, Y En Este Bloque Va En Las Diez Pantallas.
+// Fuentes: render.setFontSize(N) = N px; Font1 Tam1=8, Tam2=16, Tam3=24;
+// Font2 Tam1=16, Tam2=32; FSSB9 ~16 px; FF23 ~32 px; FF24 Tam2 ~60 px.
+// En PC La Fuente Es Segoe UI Bold, No La De La CYD. Se Nota En Los Rellenos.
 #include "screens_common.hpp"
 #include <cctype>
 #include <cmath>
@@ -25,7 +22,6 @@ namespace m8ax
     namespace
     {
 
-        // M8AX - Los Colores TFT_eSPI De Siempre ( RGB565 )
         constexpr uint16_t C_BLACK = 0x0000, C_WHITE = 0xFFFF, C_RED = 0xF800,
                            C_GREEN = 0x07E0, C_BLUE = 0x001F, C_YELLOW = 0xFFE0,
                            C_CYAN = 0x07FF, C_MAGENTA = 0xF81F, C_ORANGE = 0xFDA0,
@@ -131,11 +127,9 @@ namespace m8ax
             return fmt("%.*f%s", frac, dval, suffix);
         }
 
-        // Tiempo Minando Desde startEpoch, En El Formato Que Pedi Yo:
-        // "0d 01:23:45" ( Dias Con Su "d" Detras Y Luego HH:MM:SS ). En Mi
-        // Firmware Era "%01d  %02d:%02d:%02d" Y La "d" Iba Impresa En La
-        // Imagen MinerScreen; En El PC La Lleva El Propio Texto, Y La Impresa
-        // Se Borra En Pantalla0 Para Que No Salgan Dos "d" Peleandose.
+        // Tiempo Minando: "0d 01:23:45". En Mi Firmware La "d" Iba Impresa En La
+        // Imagen MinerScreen. En PC La Pongo En El Texto Y Borro La Impresa,
+        // Que Si No Salen Dos.
         std::string timeMining(ScreenContext &c)
         {
             int64_t tm = nowEpoch() - c.stats.startEpoch.load();
@@ -150,12 +144,9 @@ namespace m8ax
             return fmt("%dd %02d:%02d:%02d", days, hours, mins, secs);
         }
 
-        // Borra La "d" Impresa En MinerScreen ( Glifo Claro x=212..218,
-        // Y=111..119, Junto Al Icono Del Reloj x=155..166, Y=109..118 ).
-        // Repinta Solo Sus Pixeles Claros ( Suma RGB > 120; El Fondo Negro
-        // Con Patron De Esa Zona Suma <= 100 ) Interpolando Por Filas Entre
-        // El Fondo Limpio De Izquierda Y Derecha, Como fixPrintedUnit.
-        // Cirugia Fina, Pero Es Lo Que Hay.
+        // Borra La "d" Impresa En MinerScreen ( x=212..218, Y=111..119 ). Solo Sus
+        // Pixeles Claros ( Suma RGB > 120; El Fondo Suma <= 100 ), Interpolando
+        // Entre El Fondo De Izquierda Y Derecha, Como fixPrintedUnit.
         void tapaDImpresa(ScreenContext &c)
         {
             const int x = 210, y = 109, w = 11, h = 13, MARGEN = 8;
@@ -205,7 +196,6 @@ namespace m8ax
             return (anio % 4 == 0 && anio % 100 != 0) || (anio % 400 == 0);
         }
 
-        // Barra() De Mi Firmware, 3 px De Alto
         void barra(ScreenContext &c, int x0, int x1, int y, long pintada, int semilla)
         {
             int total = x1 - x0;
@@ -221,7 +211,6 @@ namespace m8ax
                 c.gfx.fillRect(x0 + p + 1, y - 1, total - p, 3, c565(C_DARKGREY));
         }
 
-        // barraGruesa() De Mi Firmware, 4 px
         void barraGruesa(ScreenContext &c, int x0, int x1, int y, long pintada, int semilla)
         {
             int total = x1 - x0;
@@ -235,7 +224,6 @@ namespace m8ax
             c.gfx.fillRect(x0 + p, y - 1, total + 1 - p, 4, c565(C_DARKGREY));
         }
 
-        // M8Barra3() / M8BarraR() De Mi Firmware, Las De Siempre
         void m8Barra3(ScreenContext &c, int x, int y, int total, int llena, uint16_t color)
         {
             if (llena < 0)
@@ -295,21 +283,17 @@ namespace m8ax
             return fmt("%lld", (long long)h);
         }
 
-        // Tope Fijo De Escala, Como Pedi Yo: Barras, Graficas Y Aguja De
-        // Hashrate Siempre De 0 A 500 MH/s, Sin Adaptarse Al PC Ni Al Maximo
-        // De La Sesion, Que Si La Escala Se Mueve No Hay Quien Compare. Si Se
-        // Pasa, La Barra Queda A Tope Y El Numero Sigue Poniendo El Hashrate
-        // Real, Que Es Lo Que Importa.
+        // Escala Fija 0..500 MH/s En Barras, Graficas Y Aguja. Si La Escala Se
+        // Mueve, No Hay Quien Compare Nada. Si Pasa De 500, Barra A Tope Y El
+        // Numero Pone El Hashrate Real.
         double hashFrac500(ScreenContext &c)
         {
             return std::clamp(c.stats.hashrate.load() / 500000000.0, 0.0, 1.0);
         }
 
-        // RAM Libre De Windows Para El Hueco Donde En La CYD Va El Heap Del
-        // ESP32 ( P1 ). La Deja NetDataService En AppState::ramLibreMB
-        // ( GlobalMemoryStatusEx, Actualizada Cada ~10 s ). Si Aun Vale 0 O No
-        // Hay State ( Selftest ), Se Lee Al Momento Con leerRamLibreMB() De
-        // appstate.hpp, Y A Correr.
+        // RAM Libre De Windows, En El Hueco Del Heap Del ESP32 ( P1 ). La Deja
+        // NetDataService En AppState::ramLibreMB Cada ~10 s. Si Vale 0 O No Hay
+        // State, La Leo Con leerRamLibreMB() Y Listo.
         std::string ramLibreTxt(ScreenContext &c)
         {
             uint64_t mb = c.state ? c.state->ramLibreMB.load() : 0;
@@ -326,9 +310,8 @@ namespace m8ax
         {
             if (c.cfg.walletIsExample())
             {
-                // Unica Desviacion Que Pedi Yo: Nada De Pintar Sobre La Imagen
-                // Setup. Fondo Negro Entero Y Aviso Bien Legible De Que Hay Que
-                // Editar config.ini, Que Si No La Gente Se Pierde.
+                // Sin Configurar No Pinto Sobre La Imagen Setup, Que No Se Leia. Fondo
+                // Negro Y Aviso Claro: Editar config.ini.
                 c.gfx.fillRect(0, 0, FB_W, FB_H, palette::BLACK);
                 c.gfx.text(160, 40, "WALLET SIN CONFIGURAR", 24, c565(C_YELLOW), 1);
                 c.gfx.text(160, 90, "Edita config.ini y pon tu wallet", 16, palette::WHITE, 1);
@@ -349,46 +332,35 @@ namespace m8ax
 
             // Campo( F_MINER, x, Y, W, H, Txt, Tam, Col, Modo )
             uint64_t totalHashes = c.stats.totalHashes.load();
-            // totalMHashes (190,143,84) Der Tam14 Negro
             c.gfx.text(190 + 84 - 1, 143, fmt("%llu", (unsigned long long)(totalHashes / 1000000)),
                        14, c565(C_BLACK), 2);
-            // Templates (188,21) Izq Tam16 0xDEDB
             c.gfx.text(188, 21, fmt("%llu", (unsigned long long)c.stats.templates.load()),
                        16, c565(0xDEDB));
-            // bestDiff (188,48) Izq Tam16 0xDEDB
             c.gfx.text(188, 48, suffixString(c.stats.bestDifficulty.load()), 16, c565(0xDEDB));
             // completedShares (188,74) Izq Tam18 0xDEDB: 32-Bit Shares
             // Aceptados, Como En Mi Firmware, No Los Shares De Pool Enviados,
             // Que Esos Son Otra Cuenta
             c.gfx.text(188, 74, fmt("%llu", (unsigned long long)c.stats.shares32bit.load()),
                        18, c565(0xDEDB));
-            // timeMining Der Tam12 0xDEDB, A La Altura Del Grafico Impreso,
-            // Como Pedi Yo. El Icono Del Reloj Y La "d" De La Imagen Ocupan
-            // Y=109..119; Con El Relleno De Celda De Segoe El Glifo De Un Texto
-            // Tam12 En Y=106 Cae En Y=111..119, Alineado Con Ellos ( El +7 De
-            // Antes Lo Dejaba Por Debajo Y Se Notaba ). Formato "0d 01:23:45",
-            // Alineado A La Derecha En x=310 Como El Original: El Texto Empieza
-            // Hacia x=245, Asi Que Entre El Icono ( Acaba En x=166 ) Y El Texto
-            // Queda Libre x=170..240, Y=105..120 Para Los LEDs Que Van Arriba
-            // A La Izquierda De Esta Hora. Eso Va En Otro Frente.
+            // timeMining Der Tam12 0xDEDB, A La Altura Del Reloj Impreso. Con Segoe,
+            // Tam12 En Y=106 Deja El Glifo En Y=111..119, Como El Icono Y La "d"
+            // ( Y=109..119 ). Formato "0d 01:23:45", Derecha En x=310. Empieza Hacia
+            // x=245, Asi Que x=170..240, Y=105..120 Queda Libre Para Los LEDs.
             tapaDImpresa(c); // La "d" Ya Va En El Texto, Fuera La Impresa
             c.gfx.text(190 + 121 - 1, 106, timeMining(c), 12, c565(0xDEDB), 2);
-            // Valids Cen Tam24, 0xF00F Si Es 0 Y Verde Si Hay Bloque, Que Ese
-            // Verde Se Ha Ganado. Centrado DEBAJO De "VALID BLOCKS", Como Pedi:
-            // El Rectangulo De Puntos Impreso En MinerScreen Mide x=268..312
-            // ( Medido Pixel A Pixel En La Imagen, No A Ojo ), Centro x=290
+            // Valids Cen Tam24, 0xF00F Si Es 0 Y Verde Si Hay Bloque. Centrado Debajo
+            // De "VALID BLOCKS": El Rectangulo De Puntos De MinerScreen Es
+            // x=268..312, Centro x=290.
             uint64_t valids = c.stats.valids.load();
             c.gfx.text(290, 56, fmt("%llu", (unsigned long long)valids), 24,
                        c565(valids == 0 ? 0xF00F : C_GREEN), 1);
-            // Cabecera (190,1,98,20): Dia De La Semana + Hora HH:MM. En El PC
-            // No Hay Temp De CPU, Y En Vez De Un "---" Triste Pedi Poner
-            // Lun/Mar/Mie/Jue/Vie/Sab/Dom, Que Al Menos Informa De Algo
+            // Cabecera (190,1,98,20): Dia + Hora HH:MM. En PC No Hay Temp De CPU,
+            // Asi Que Pongo Lun/Mar/Mie/Jue/Vie/Sab/Dom En Vez De "---".
             static const char *const DIA_SEM[7] = {"Dom", "Lun", "Mar", "Mie",
                                                    "Jue", "Vie", "Sab"};
             // Dia De La Semana 7 px Mas A La Derecha, Que Pegado Quedaba Feo
             c.gfx.text(190 + 49 + 7, 1, DIA_SEM[ti.tm_wday], 10, c565(C_BLACK), 2);
             c.gfx.text(190 + 96, 1, fmt("%02d:%02d", horita, minutitos), 10, c565(C_BLACK), 2);
-            // currentHashRate (0,116,122) Der Tam30 Negro
             c.gfx.text(0 + 122 - 1, 116, scr::hashOrig(c), 30, c565(C_BLACK), 2);
             // El KH/s Impreso En MinerScreen: Glifo x=135..161, Y=145..153.
             // Hay Que Taparlo Bien, Que En El PC Ya No Son KH/s
@@ -432,7 +404,6 @@ namespace m8ax
             barra(c, 155, 310, 104, long(310 - 155) * segundosDelDia / 86400, 0);
             barra(c, 155, 310, 124, long(310 - 155) * segundos / 59, 1);
             barra(c, 3, 167, 161, long(167 - 3) * diaSemana / 7, 2);
-            // Barra De Hashrate Con El Tope Fijo De 500 MH/s Que Pedi
             barra(c, 173, 316, 137, long((316 - 173) * hashFrac500(c)), 3);
             barra(c, 110, 212, 11, long(212 - 110) * minutitos / 59, 4);
             barra(c, 184, 316, 165,
@@ -446,26 +417,19 @@ namespace m8ax
             int segundosDelDia = ti.tm_hour * 3600 + ti.tm_min * 60 + ti.tm_sec;
             drawImage(c.gfx, Img::Price, 0, 0);
             scr::bottomBar(c);
-            // Hash (0,130,96) Der Tam23 Negro
             c.gfx.text(95, 130, scr::hashOrig(c), 23, c565(C_BLACK), 2);
             // El KH/s Impreso En priceScreen: Glifo x=102..128, Y=149..157.
             // Ojo Con El Rectangulo De Tapado, Que El De Antes Se Comia El
             // Poligono Azul De La Derecha
             scr::fixPrintedUnit(c, 100, 147, 31, 13, 102, 146, col(190, 20, 55));
-            // Altura (170,139,85) Der Tam18 BLANCO
             c.gfx.text(170 + 85 - 1, 139, alturaBloque(c), 18, c565(C_WHITE), 2);
-            // La Fecha En Su Zona Derecha, 20 px Mas A La Izquierda
-            // ( 249 -> 229 ), Que Ahi Respira Mejor
+            // La Fecha En Su Zona, 20 px Mas A La Izquierda ( 249 -> 229 )
             c.gfx.text(229, -2, fmt("%02d/%02d/%04d", ti.tm_mday, ti.tm_mon + 1, ti.tm_year + 1900),
                        16, c565(C_BLACK), 1);
-            // Precio Y Hora FF23 Blanco, CENTRADOS En Su Zona. Estaban Mas
-            // Abajo Que Arriba Y Se Notaba. La Zona Va Entre La Barra De
-            // Segundos ( Y=31..34 ) Y La Del Dia ( Y=116..119 ): Interior
-            // Y=35..115. Con El Relleno De Celda De Segoe, Un Texto Tam32 En
-            // Y=43 Pinta El Glifo En Y=55..77 Y El De Y=81 En Y=93..115:
-            // Bloque Y=55..115, 20 px De Hueco Arriba Y 0 Abajo. Subiendo Los
-            // Dos 10 px ( 33/71 ) El Bloque Queda Y=45..105, Con 10 px Arriba
-            // Y 10 Abajo. Centrado De Verdad.
+            // Precio Y Hora FF23 Blanco, Centrados. La Zona Es Y=35..115 ( Entre La
+            // Barra De Segundos Y La Del Dia ). Con Segoe, Tam32 En Y=33 Y Y=71 Deja
+            // El Bloque En Y=45..105: 10 px Arriba Y 10 Abajo. Antes Iba 10 px Mas
+            // Bajo Y Se Notaba.
             c.gfx.text(130, 33, precioBtc(c), 32, c565(C_WHITE));
             c.gfx.text(130, 71, fmt("%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec),
                        32, c565(C_WHITE));
@@ -483,24 +447,17 @@ namespace m8ax
             uint32_t segundosTotalesDelAno = esBisiesto(anio) ? 366 * 86400 : 365 * 86400;
             drawImage(c.gfx, Img::MinerClock, 0, 0);
             scr::bottomBar(c);
-            // Hash (0,130,96) Der Tam23 Negro, El Mismo Tamano Que En La
-            // Pantalla 2 ( Precio BTC ), Que Lo Pedi Yo: Las Dos Iguales
             c.gfx.text(95, 130, scr::hashOrig(c), 23, c565(C_BLACK), 2);
             // El KH/s Impreso En minerClockScreen: Glifo x=102..128,
             // Y=149..157. El Rectangulo De Antes Tapaba El Poligono Amarillo
             // De La Derecha, Cuidado
             scr::fixPrintedUnit(c, 100, 147, 31, 13, 102, 146, col(150, 30, 205));
-            // Altura (170,139,85) Der Tam18 Negro
             c.gfx.text(170 + 85 - 1, 139, alturaBloque(c), 18, c565(C_BLACK), 2);
-            // Precio FSSB9 Negro Centrado En La Barra Gris De Arriba
-            // ( x=165..319, Centro x=242; La Barra Gris Mide Y=0..21 En
-            // minerClockScreen ): Y=-1, 5 px Mas Abajo Que Antes, Para Que
-            // Quede En El Centro De La Barra Gris Y No Flotando
+            // Precio FSSB9 Negro Centrado En La Barra Gris ( x=165..319, Centro x=242,
+            // Y=0..21 ): Y=-1, 5 px Mas Abajo Que Antes, En El Centro De La Barra.
             c.gfx.text(242, -1, precioBtc(c), 16, c565(C_BLACK), 1);
-            // Hora (145,42) FF23 Blanco
             c.gfx.text(145, 36, fmt("%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec),
                        32, c565(C_WHITE));
-            // Fecha (125,80) FF23 Blanco
             c.gfx.text(125, 74, fmt("%02d/%02d/%04d", ti.tm_mday, ti.tm_mon + 1, anio),
                        32, c565(C_WHITE));
             barraGruesa(c, 124, 312, 117,
@@ -530,12 +487,9 @@ namespace m8ax
             }
             c.gfx.fillRect(0, 0, 320, 170, c565(C_BLACK));
 
-            // Cabecera 5 px Mas Arriba, Que Quedaba Pegada. Con El Relleno De
-            // Celda De Segoe, Un Texto Tam16 En Y=2 Pinta El Glifo Hacia
-            // Y=8..19, Pegado A La Linea Separadora ( Y=19 ); En Y=-3 El Glifo
-            // Queda Y=3..14, Centrado En La Franja Y=0..18 Sin Recortarse ( El
-            // Recorte De TextOut Es De La Celda, No Del Glifo, Menos Mal ). La
-            // Unidad Tam8 Baja En La Misma Proporcion: Y=9 -> Y=4.
+            // Cabecera 5 px Mas Arriba, Que Quedaba Pegada A La Linea ( Y=19 ). Con
+            // Segoe, Tam16 En Y=-3 Deja El Glifo En Y=3..14, Dentro De Y=0..18.
+            // La Unidad Tam8 Baja Igual: Y=9 -> Y=4.
             auto cabecera = [&](const std::string &precio, uint16_t col)
             {
                 c.gfx.text(4, -3, "BTC 24H", 16, c565(C_CYAN));
@@ -560,7 +514,6 @@ namespace m8ax
                 return;
             }
 
-            // btcgEscala() De Mi Firmware
             double dmin = velas[0], dmax = velas[0];
             for (int i = 1; i < n; i++)
             {
@@ -657,7 +610,6 @@ namespace m8ax
                     c.gfx.pixel(BTCG_PX + col, BTCG_PY + i, c565(px[i]));
             }
 
-            // btcgEjes() De Mi Firmware
             for (int g = 0; g < ng; g++)
                 c.gfx.text(BTCG_PX - 2, BTCG_PY + gy[g] - 4,
                            fmt("%d", int(gv[g] + 0.5)), 8, c565(BTCG_C_GRIS), 2);
@@ -669,7 +621,6 @@ namespace m8ax
             double ult = velas[n - 1];
             cabecera(fmt("$%d", int(ult + 0.5)), core);
             double var = velas[0] > 0 ? (ult - velas[0]) * 100.0 / velas[0] : 0;
-            // btcgHud De Mi Firmware
             c.gfx.text(4, 153, fmt("24H %+.2f%%", var), 16, c565(core));
             c.gfx.text(316, 153, fmt("%.1fk-%.1fk", dmin / 1000.0, dmax / 1000.0), 16,
                        c565(C_WHITE), 2);
@@ -767,10 +718,9 @@ namespace m8ax
             };
             auto explotar = [&](float x, float y, uint16_t col, int forma)
             {
-                // Al Explotar El Cohete, Un LED Al Azar 60 ms, Como En Mi
-                // Firmware ( M45Paso Devuelve Exploto Y Ahi Va El Destello ).
-                // En El PC El Minimo Visual Son 90 ms, Que Si No Ni Se Pilla.
-                // Esto Se Habia Perdido En El Port Y Los LEDs No Hacian Nada.
+                // Al Explotar El Cohete, Un LED Al Azar 60 ms, Como En Mi Firmware
+                // ( M45Paso Devuelve Exploto ). En PC El Minimo Que Se Ve Son 90 ms.
+                // Esto Faltaba Y Los LEDs No Hacian Nada.
                 int cual = int(rng() % 3);
                 gameLedFlash(cual == 0, cual == 1, cual == 2, 60);
                 int n = (forma == 0) ? 34 : 30;
@@ -920,12 +870,10 @@ namespace m8ax
                 t4 = " ";
                 izq = "HALVING --";
             }
-            // M45Texto: Centrado TC En x=160, Como El Original
             c.gfx.text(160, 2, "HALVING BITCOIN", 16, c565(C_GOLD), 1);
             c.gfx.text(160, 21, t2, 16, c565(C_WHITE), 1);
             c.gfx.text(160, 39, t3, 8, c565(C_CYAN), 1);
             c.gfx.text(160, 50, t4, 8, c565(C_ORANGE), 1);
-            // M45Barra
             if (px < 0)
                 px = 0;
             if (px > 310)
@@ -934,12 +882,10 @@ namespace m8ax
             if (px > 0)
                 c.gfx.fillRect(5, 61, px, 7, c565(C_GOLD));
             c.gfx.fillRect(5 + px, 61, 310 - px, 7, c565(C_DARKGREY));
-            // lifeDrawHud
             c.gfx.text(4, 153, izq, 16, c565(C_WHITE));
             c.gfx.text(316, 153, scr::hashOrig(c) + " " + scr::hashUnit(c), 16,
                        c565(C_WHITE), 2);
 
-            // El Cielo: Cohetes Y Particulas Por Todas Partes
             for (auto &h : cohs)
                 if (h.activo)
                 {
@@ -1307,9 +1253,8 @@ namespace m8ax
             c.gfx.fillRect(0, 155, 320, 1, c565(C_DARKGREY));
             c.gfx.fillRect(162, 18, 1, 137, c565(C_DARKGREY));
 
-            // Cabecera: La Localidad EN GRANDE ( Tam20, Y=-6: Glifo ~Y=1..15
-            // En La Franja Y=0..17 ), Que Se Vea De Lejos, Y Luego Sol,
-            // antiguedad/open-Meteo Y La Hora Hasta Arriba ( Y=-4 )
+            // La Localidad En Grande ( Tam20, Y=-6, Glifo ~Y=1..15 En Y=0..17 ).
+            // Luego Sol, antiguedad/open-Meteo Y La Hora Hasta Arriba ( Y=-4 ).
             std::string ciudad = ok ? wxAscii(city) : "BUSCANDO...";
             c.gfx.textFit(2, -6, ciudad.substr(0, 10), 20, c565(C_YELLOW), 0, 118);
             c.gfx.text(124, 0, ok && !sunrise.empty() ? fmt("SOL^%s v%s", sunrise.c_str(), sunset.c_str()) : "SOL^--:-- v--:--",
@@ -1357,11 +1302,9 @@ namespace m8ax
                 double hr = hum > 0 ? hum : 1;
                 double g = std::log(hr / 100.0) + 17.62 * temp / (243.12 + temp);
                 double rocio = 243.12 * g / (17.62 - g);
-                // Sensacion/nubes/racha/direccion/lluvia Mm Ya Llegan En
-                // MarketData ( apparentTemperature/cloudCover/windGusts/
-                // windDirection/precipitation, -1 = Aun Sin Dato ). Formato
-                // Limpio, Sin "---" Sueltos Ni "R---" Que No Dicen Nada: Cada
-                // Trozo Solo Sale Si Hay Dato. Si No Hay, No Se Pinta Y Listo.
+                // Sensacion/nubes/racha/direccion/lluvia Ya Vienen En MarketData
+                // ( apparentTemperature/cloudCover/windGusts/windDirection/precipitation,
+                // -1 = Sin Dato ). Cada Trozo Sale Solo Si Hay Dato. Sin "---" Sueltos.
                 c.gfx.text(2, 84,
                            sens != -1 ? fmt("SENS %.1fC  PRES %.0fhPa", sens, pres)
                                       : fmt("PRES %.0f hPa", pres),
@@ -1413,9 +1356,8 @@ namespace m8ax
                         dias[i].pp = int(std::lround(pp));
                     }
                 }
-                // Lluvia: Mm De La Ultima Hora + % De Hoy Si Hay Datos. Sin
-                // Ellos, Solo El UV. Nada De "LLUVIA ---Mm", Que Eso No Es
-                // Informacion, Es Ruido
+                // Lluvia: Mm De La Ultima Hora + % De Hoy, Si Hay Datos. Si No, Solo El
+                // UV. Nada De "LLUVIA ---Mm".
                 {
                     std::string l = "LLUVIA";
                     if (lluviaMm >= 0)
@@ -1465,8 +1407,7 @@ namespace m8ax
                 c.gfx.text(36, 136, fmt("%.3f%%", pl), 16, c565(C_WHITE));
             }
 
-            // Columna Del Minero, Con Unidades Adaptativas: En El PC, MH/s,
-            // Que KH/s Se Queda Corto Enseguida
+            // Columna Del Minero. En PC En MH/s, Que KH/s Se Queda Corto Enseguida
             double hash = scr::khs(c);
             uint16_t chash = hashFrac500(c) > 0.9 ? C_GREEN
                                                   : (hash > 0 ? C_YELLOW : C_RED);
@@ -1567,8 +1508,8 @@ namespace m8ax
                 c.gfx.text(166, 118, "RECOGIENDO HASHRATE...", 8, c565(C_SKYBLUE));
             if (count)
             {
-                // Barras Con El Tope Fijo De 500 MH/s Que Pedi: La Escala Ya No
-                // Sube Y Baja Con Las Muestras Visibles, Que Mareaba
+                // Barras Con Escala Fija 0..500 MH/s. Antes Subia Y Bajaba Con Las
+                // Muestras Y Mareaba.
                 double full = 500000000.0;
                 for (int i = 0; i < count; i++)
                 {
@@ -1963,10 +1904,9 @@ namespace m8ax
                 astEcl2Eq(ast.lon, ast.lat, jde, ast.ra, ast.dec);
                 double pa;
                 astLibracion(jde, ast.lon, ast.lat, ast.ra, ast.libL, ast.libB, pa);
-                // Con Lugar: ALT/AZ Reales Y La Inclinacion De La Luna Tal
-                // Como Se Ve Desde Casa ( astCalcVivo De Mi Firmware ). Sin
-                // Lugar: Derecha, Como En Un Atlas, Y "SIN LUGAR" En Los
-                // Huecos, Que Inventarse Coordenadas Es Peor
+                // Con Lugar: ALT/AZ Reales Y La Luna Como Se Ve Desde Casa
+                // ( astCalcVivo De Mi Firmware ). Sin Lugar: Derecha, Como En Un Atlas,
+                // Y "SIN LUGAR". No Me Invento Coordenadas.
                 ast.alt = ast.az = ast.rotL = ast.rotS = 0;
                 if (geoOk)
                 {
@@ -1997,13 +1937,10 @@ namespace m8ax
                     ast.rotL = astNorm360(astRumbo(aGeo, z, hp, zp));
                     ast.rotS = astNorm360(astRumbo(a, z, hs, zs) -
                                           (ast.crece ? 90.0 : -90.0));
-                    // Salida/puesta/culminacion Del Dia Local, Recalculadas En
-                    // Cada Ciclo De 5 s Como En Mi Firmware ( AST_EVENTOS_MS =
-                    // 5000, astCalcLuna/astCalcSol Con astIniDia(epochLocal) ):
-                    // ini Es El Inicio UTC Del Dia Local, Igual Que El
-                    // ((epochLocal/86400)*86400) - 3600*Timezone Del Original.
-                    // Sin cache Por Dia: Si El Lugar Cambia, Sale Bien Al
-                    // Momento, Como En La CYD. Nada De Esperar A Manana.
+                    // Salida/puesta/culminacion Del Dia Local, Cada 5 s Como En Mi Firmware
+                    // ( AST_EVENTOS_MS = 5000 ). ini Es El Inicio UTC Del Dia Local, Igual
+                    // Que El Original. Sin Cache Por Dia: Si Cambia El Lugar, Sale Bien Al
+                    // Momento.
                     {
                         double ini;
                         if (astUtcOff != 999)
@@ -2061,7 +1998,6 @@ namespace m8ax
             c.gfx.text(2, 128, fmt("%.3f%%", ast.pl), 16, c565(C_WHITE));
             c.gfx.text(2, 146, fmt("EDAD %.2f DIAS", ast.edad), 8, c565(C_ORANGE));
 
-            // Los Datos ( x=116, Tam1, Cada 10 px )
             auto dato = [&](int y, uint16_t col, const std::string &s)
             {
                 c.gfx.text(116, y, s, 8, c565(col));
@@ -2143,10 +2079,9 @@ namespace m8ax
         // ============================ M8AX - PANTALLA 7: ECG HASHRATE ============================
         constexpr int ECG_N = 294, ECG_PX = 26, ECG_PY = 20, ECG_PH = 124, ECG_COLA = 8;
         // M8AX - En Mi Firmware El Umbral Es 900 KH/s Y BPM = KH/s * 0.07
-        // ( Tope 220 ). En El PC Eso No Vale, Asi Que La Referencia Normal Es
-        // La Mediana Del Historial: Minando Estable Salen ~65 BPM Y RITMO
-        // SINUSAL, Como Debe Ser. Si El Hashrate Cae Por Debajo Del 85% De Su
-        // Mediana, Arritmia, Que Algo Pasa. Eje Fijo 0..500 MH/s.
+        // ( Tope 220 ). En PC No Vale: Uso La Mediana Del Historial. Estable
+        // Salen ~65 BPM Y RITMO SINUSAL. Si Cae Bajo El 85% De La Mediana,
+        // Arritmia. Eje Fijo 0..500 MH/s.
         constexpr uint16_t ECG_C_VERDE = 0x5FEA, ECG_C_ROJO = 0xFA28,
                            ECG_C_AMBAR = 0xFD20, ECG_C_GRIDH = 0x01A0,
                            ECG_C_GRIDV = 0x0260, ECG_C_ZONA = 0x1800, ECG_C_GRIS = 0x7BEF;
@@ -2159,7 +2094,6 @@ namespace m8ax
 
         void pantalla7(ScreenContext &c, bool entered, double dt)
         {
-            // Barrido Y Latido: El Estado De La Animacion
             static double ecgSw = 0;  // Columna Del Barrido ( Negativo = Pausa )
             static double beatT0 = 0; // Inicio De La Fase Del Latido
             if (entered)
@@ -2173,11 +2107,9 @@ namespace m8ax
             int sw = int(ecgSw);
 
             double hash = scr::khs(c);
-            // Referencia "Normal" = Mediana Del Historial ( Ultimos 30 Min ):
-            // Minando Estable El Hashrate Ronda Su Mediana Y Sale Sinusal.
-            // Antes El Umbral Era El 90% Del Maximo Historico Y Un Pico Dejaba
-            // El Ritmo Normal ( 24 MH/s ) En "47 BPM ARRITMIA". El Minero
-            // Estaba Sano Y El ECG Diciendo Que Se Moria. Arreglado.
+            // La Referencia Es La Mediana De Los Ultimos 30 Min. Antes Era El 90%
+            // Del Maximo Y Un Pico Dejaba 24 MH/s En "47 BPM ARRITMIA". El Minero
+            // Iba Bien Y El ECG Decia Que No.
             double refHs = c.stats.hashrate.load();
             {
                 std::vector<double> h;
@@ -2196,7 +2128,6 @@ namespace m8ax
                 }
             }
             double ratio = refHs > 0 ? c.stats.hashrate.load() / refHs : 0;
-            // Eje En MH/s; Umbral Sinusal = 85% De La Mediana Normal
             const double ECG_UMBRAL = 0.85 * refHs / 1000000.0;
             int clase = (hash > 0 && ratio >= 0.85) ? 2 : (hash > 0 ? 1 : 0);
             // ecgLedMask(): Sinusal Verde 120 ms/s; Arritmia Rojo Lub-Dub
@@ -2247,7 +2178,6 @@ namespace m8ax
                     muestra[col] = -1;
             }
 
-            // ecgEscala() De Mi Firmware
             double dmin = 1e9, dmax = -1e9;
             for (int col = 0; col < ECG_N; col++)
             {
@@ -2260,9 +2190,8 @@ namespace m8ax
             double ecgMin = hay ? dmin : 0, ecgMax = hay ? dmax : 0;
             (void)dmin;
             (void)dmax;
-            // Escala FIJA 0..500 MH/s, Como Pedi Yo: La Grafica Subia Y Bajaba
-            // Al Adaptarse Y No Habia Quien La Leyera. Si Un PC Pasa De 500, La
-            // Linea Queda A Tope Por El Clamp De ecgFila. Enhorabuena A Ese PC.
+            // Escala Fija 0..500 MH/s. Si Un PC Pasa De 500, La Linea Queda A Tope
+            // ( Clamp De ecgFila ).
             double lo = 0.0, hi = 500.0;
             double paso = 100.0; // Rejilla 0,100,...,500 Y No Se Mueve
             double gv[10];
@@ -2284,7 +2213,6 @@ namespace m8ax
 
             c.gfx.fillRect(0, 0, 320, 170, c565(C_BLACK));
 
-            // ecgPintaCol(), Columna A Columna
             for (int col = 0; col < ECG_N; col++)
             {
                 uint16_t px[ECG_PH];
@@ -2403,7 +2331,6 @@ namespace m8ax
                 c.gfx.fillTriangle(cx - 2 * r, base, cx + 2 * r, base, cx, base + 2 * r,
                                    c565(col));
             }
-            // ecgHud() De Mi Firmware
             c.gfx.text(4, 153,
                        clase == 2 ? "RITMO SINUSAL" : (clase == 1 ? "ARRITMIA!" : "ASISTOLIA!!"),
                        16, c565(colEstado));
@@ -2430,18 +2357,14 @@ namespace m8ax
             drawImage(c.gfx, Img::Quote2, 0, 0);
             scr::bottomBar(c);
 
-            // Hashrate FF24 Tam2 Centrado Y SUBIDO, Como Pedi Yo: Numero En
-            // Y=40 ( Antes 55; Glifo ~Y=62..103, Centrado Entre La Barra Del
-            // Ano Y=34..41 Y Las Etiquetas Y=125 ), Unidad En Y=76 Con La Base
-            // Alineada Con El Numero, Que Si No Parece Que Flota
+            // Hashrate FF24 Tam2 Centrado Y Subido: Numero En Y=40 ( Antes 55, Glifo
+            // ~Y=62..103 ), Unidad En Y=76, Con La Base Alineada Con El Numero.
             {
                 std::string h8 = scr::hashOrig(c);
                 std::string u8 = scr::hashUnit(c);
                 uint16_t colH8 = colorAzar(80);
-                // Encoger Hasta Que Numero + Unidad Quepan Enteros Y Con
-                // Margen. Antes, Si Pasaban De 320, x0 Se Clavaba En 2 Y El
-                // Ultimo Digito Salia Recortado Por La Derecha: "El 6 Sale La
-                // Mitad", Dije Yo, Y Era Verdad. Base Comun En Y=100 Como Antes
+                // Encoger Hasta Que Numero + Unidad Quepan Con Margen. Antes x0 Se
+                // Clavaba En 2 Y El Ultimo Digito Salia Cortado. Base En Y=100
                 // ( 60 En Y=40, Unidad 24 En Y=76 ).
                 int sz = 60, szU = 24, wNum = 0, wUni = 0;
                 for (; sz > 20; sz--)
@@ -2458,33 +2381,24 @@ namespace m8ax
                 c.gfx.text(x0, 100 - sz, h8, sz, c565(colH8));
                 c.gfx.text(x0 + wNum + 4, 100 - szU, u8, szU, c565(colH8));
             }
-            // Hora - Fecha Font2 Tam2 Arriba, 7 px Mas Baja Que Antes
-            // ( Y=-10 -> -3; Y Antes De Eso Y=1 -> -10, Esto Ha Dado Vueltas ).
-            // Con El Relleno De Celda De Segoe El Glifo Tam32 Queda Pegado Al
-            // Borde Superior, Sin Recortarse. Y Con Margen A La Derecha: Antes
-            // textFit Dejaba Llegar Hasta x=320 Justo Y El Ultimo Digito ( El 6
-            // De 2026 ) Salia Recortado A La Mitad. Ahora El Texto Encoge Hasta
-            // Caber En 298 px ( 10..308 ) Entero, Como Debe Ser.
+            // Hora - Fecha Font2 Tam2 En Y=-3. Antes Llegaba Hasta x=320 Y El Ultimo
+            // Digito Salia Cortado. Ahora Encoge Hasta Caber En 298 px ( 10..308 ).
             uint16_t col = colorAzar(81);
             c.gfx.textFit(10, -3,
                           fmt("%02d:%02d:%02d - %02d/%02d/%04d", ti.tm_hour, ti.tm_min,
                               ti.tm_sec, ti.tm_mday, ti.tm_mon + 1, anio),
                           32, c565(col), 0, 298);
-            // Precio Font2 Tam2 SUBIDO Y CENTRADO En Pantalla, Como Pedi:
-            // ( 160,130 ) Centrado. Antes ( 107,138 ) A La Izquierda Y Pisando
-            // La Barra Inferior Con La Base Del Glifo. Feo.
+            // Precio Font2 Tam2 Centrado En ( 160,130 ). Antes En ( 107,138 ),
+            // A La Izquierda Y Pisando La Barra De Abajo.
             c.gfx.text(160, 130, precioBtc(c), 32, c565(col), 1);
-            // Etiquetas Font1 Tam1 En Y=125, Cada Una Empezando Donde Empieza
-            // La Barra De Debajo, Que Es Lo Logico: Dia x=1 ( Barra 1..72 ),
-            // Hash x=84 ( Barra 84..216 ), Semana x=228 ( Barra 228..316 )
+            // Etiquetas Font1 Tam1 En Y=125, Donde Empieza Su Barra: Dia x=1
+            // ( Barra 1..72 ), Hash x=84 ( 84..216 ), Semana x=228 ( 228..316 ).
             c.gfx.text(1, 125, "PRECIO 1 DIA", 8, c565(col));
             c.gfx.text(228, 125, "PRECIO 1 SEMANA", 8, c565(col));
             c.gfx.text(23, 149, varDia, 8, c565(col));
             c.gfx.text(255, 149, varSem, 8, c565(col));
-            // Barra De Hash Con Tope Fijo: Texto De 0 A 500 MH Desde x=84
             c.gfx.text(84, 125, "BARRA DE HASH/S 0-500 MH", 8, c565(col));
 
-            // Barras M8Barra3/m8BarraR, Cada Una De Un Color Al Azar
             m8Barra3(c, 228, 135, 316 - 228, (316 - 228) * segundosDelDia / 86400,
                      colorAzar(82));
             m8Barra3(c, 1, 135, 72 - 1, (72 - 1) * ti.tm_sec / 59, colorAzar(83));
@@ -2524,9 +2438,8 @@ namespace m8ax
                     hashgColor = (hashgColor + 1) % 8;
                 hashgSeg = seg;
             }
-            // Entero Sin Decimales, Maximo 4 Digitos. En El PC, Si Pasa De
-            // 9999 KH/s Se Sube De Unidad ( MH/s... ), Igual Que El Formato
-            // Adaptativo De Las Demas Pantallas. Gigante, Pero Que Quepa.
+            // Entero Sin Decimales, Maximo 4 Digitos. Si Pasa De 9999 KH/s, Subo De
+            // Unidad ( MH/s... ). Gigante, Pero Que Quepa.
             double v = scr::khs(c);
             const char *unidad = "KH/s";
             if (v > 9999)
@@ -2552,7 +2465,6 @@ namespace m8ax
             int y0 = (170 - 7 * S) / 2;
 
             c.gfx.fillRect(0, 0, 320, 170, c565(C_BLACK));
-            // Unidad Mas Grande Y Nitida, Que El MH/s Se Tiene Que Ver Bien
             c.gfx.text(316, 152, unidad, 14, c565(C_LIGHTGREY), 2);
             uint16_t color = HASHG_COLORES[hashgColor];
             for (int d = 0; d < n; d++)

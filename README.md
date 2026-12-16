@@ -9,8 +9,14 @@ Original, En Su Sitio. Nada Inventado.
 - Es Un `.exe` Normal Y Corriente, Sin Instalar Librerías Ni Nada Raro.
   Se Lo Pasas A Quien Sea Y Funciona, Solo Su `config.ini` Al Lado Con Su
   Wallet.
-- Mina De Verdad Por Stratum, Con Todos Los Hilos De Tu PC. En Mi i5 Saca
-  Unos 20 MH/s, Que Comparado Con El 1 MH/s De La CYD Es Otro Mundo.
+- Mina De Verdad Por Stratum. En Mi i5 Saca Unos 15-16 MH/s Sostenidos,
+  Que Comparado Con El 1 MH/s De La CYD Es Otro Mundo. Al Arrancar Sube
+  Más, Pero El Portátil Tiene Su Límite De Vatios Y Luego Se Asienta, Que
+  A Los Demás Mineros Les Pasa Lo Mismo.
+- Minimizado Mina Igual Que En Primer Plano, Y Con Prioridad 5 Como
+  Prime95, Para Que Puedas Usar El PC Sin Que Se Arrastre. Si Usas El PC
+  A Tope El Hashrate Baja En Esos Picos, Que El Minero Cede, Y En Cuanto
+  Paras Se Recupera En 2 O 3 Segundos.
 - Los Fondos Son Mis Imágenes Originales De La Placa, Las De Mis Arrays.
   Van Dentro Del `.exe`, Como En El Firmware.
 
@@ -18,10 +24,10 @@ Original, En Su Sitio. Nada Inventado.
 
 En El ZIP Van Los Dos Ya Compilados, Con Las Mismas Funciones:
 
-| Tu Windows | Ejecuta Este |
-|---|---|
-| 64 Bits, Lo Normal Hoy | `M8AX-NerdMiner-PC.exe` |
-| 32 Bits | `M8AX-NerdMiner-PC-32bits.exe` |
+| Tu Windows             | Ejecuta Este                |
+| ---------------------- | --------------------------- |
+| 64 Bits, Lo Normal Hoy | `M8AX-NerdMiner-PC-x64.exe` |
+| 32 Bits                | `M8AX-NerdMiner-PC-x32.exe` |
 
 Si No Sabes Cuál Tienes, En Configuración, Sistema, Acerca De, Pone El Tipo
 De Sistema. El De 32 Bits Vale Para PCs Viejos, Tipo Un Atom, Que Para Eso
@@ -29,10 +35,10 @@ Lo Hice También.
 
 ## Compilarlo Tú Mismo
 
-Lo Más Fácil: Doble Clic En `build.bat` Para 64 Bits O En `build32.bat`
-Para 32 Bits, Y A Esperar. El Exe Queda En `build\Release\` O En
-`build32\Release\`. Si Compilas El De 32, Renómbralo A
-`M8AX-NerdMiner-PC-32bits.exe` Para No Confundirlo Con El De 64.
+Lo Más Fácil: Doble Clic En `build64.bat` Para 64 Bits O En
+`build32.bat` Para 32 Bits, Y A Esperar. El Exe Queda Junto Al .bat, Ya
+Renombrado A `M8AX-NerdMiner-PC-x64.exe` O `M8AX-NerdMiner-PC-x32.exe`,
+Para No Confundirlos.
 
 Lo Que Hace Falta Para Compilar, Por Si Se Me Olvida O Es Otro PC:
 Visual Studio Con C++ Y CMake, En El PATH O En
@@ -56,6 +62,7 @@ wallet = bc1qTU_WALLET_AQUI
 worker = M8AX-PC
 password = x
 threads = 0
+horario = 1
 motor = auto
 sonido = 1
 pantalla_automatica = 0
@@ -71,6 +78,21 @@ usuario_web =
 clave_web =
 ```
 
+Los Hilos: Con `threads = 0` Deja 2 Hilos Libres Para Poder Usar El PC,
+Con `threads = -1` Coge Todos Los Hilos Que Ve Windows, Y Un Número
+Positivo Es Ese Número Exacto. Los Que Ve Windows Son Los Procesadores
+Lógicos, En El Administrador De Tareas, Rendimiento, CPU, Que Con
+Hyperthreading Son El Doble Que Los Núcleos Físicos. Mi i5 Tiene 4
+Físicos Y 8 Lógicos, Así Que En Automático Mina Con 6.
+
+El Horario: `horario = 1` Mina Todo El Tiempo, Día Y Noche, Que Es Como
+Viene. `horario = 2` Mina Por El Día, De 8h A 20h, Y `horario = 3` Mina
+De 20h A 8h Por La Noche. Fuera De Horario Para De Minar De Verdad Y La
+CPU Queda Libre, Pero El Programa Sigue Vivo Con Sus Pantallas, Su Web Y
+Su Telegram, Y Al Entrar En Horario Reanuda Solo. También Se Cambia
+Desde El Menú De Arriba, Y Lo Que Pongas En El Menú Se Graba En El
+Config, Para Que Al Reiniciar Siga Igual.
+
 La Pool Que Pongo Por Defecto Es `solobtc.nmminer.com` En El Puerto 3333.
 La Puedes Cambiar Por La Que Quieras En El Config.
 
@@ -80,7 +102,7 @@ Que Lo Primero Es Minar. Y Autorizo Como Wallet.Worker Para Que En La Pool
 Se Vea Tu Nombre Y No Solo La Dirección Entera. Si La Pool No Quiere
 Worker, Entro Solo Con La Wallet Y A Minar Igual.
 
-La Dificultad La Sugiero Acorde A Tu PC Desde El Principio, Según Los
+La Dificultad La Pido Según Tu PC Desde El Principio, Según Los
 Hilos Que Tengas, Para No Mandar Shares A Chorro Como Hace La Placa. Que
 Eso En Un PC Solo Sirve Para Que La Pool Te Rechace La Mitad Y Te Marque
 0 H/s. Luego La Voy Afinando Con Tu Hashrate Real.
@@ -123,30 +145,44 @@ De Verdad, No Con Una Letra Rara.
 
 ## Controles
 
-| Tecla O Ratón | Qué Hace |
-|---|---|
-| F11 O Alt+Enter | Pantalla Completa Gigante, Esc Para Salir |
-| Flechas, Espacio, Clic, Rueda | Cambiar De Pantalla |
-| A | Modo Auto, Cambia Solo Cada Minuto |
-| Inicio | Volver A La Pantalla Del Minero |
-| Ratón Y Teclado | Notas, Calculadora, Simon, Conecta 4 Y Demás |
+| Tecla O Ratón                 | Qué Hace                                     |
+| ----------------------------- | -------------------------------------------- |
+| F11 O Alt+Enter               | Pantalla Completa Gigante, Esc Para Salir    |
+| Flechas, Espacio, Clic, Rueda | Cambiar De Pantalla                          |
+| A                             | Modo Auto, Cambia Solo Cada Minuto           |
+| Inicio                        | Volver A La Pantalla Del Minero              |
+| Ratón Y Teclado               | Notas, Calculadora, Simon, Conecta 4 Y Demás |
 
 Al Pulsar La A Sale Un Cartelito En El Medio, Modo Auto On U Off, Que Si
 No Sale Nada No Sabes Si Le Has Dado Bien. La Ventana Se Puede Estirar Y
 Mantiene Su Proporción, Sin Deformarse, Y Al Minimizar Se Va Junto Al
-Reloj Y Sigue Minando, Que Para Eso Está.
+Reloj Y Sigue Minando Igual Que En Primer Plano, Que Para Eso Está.
+
+Arriba Hay Una Barra De Menú Como En Todos Los Programas: En «Opciones»
+Pones El Horario, Minar Todo El Tiempo, Por El Día O Por La Noche, Y
+Salir. Y A La Derecha Del Todo, «Donación PayPal» Y «M8AX YouTube», Que
+Pinchar Es Más Fácil Que Escribir La Dirección Del QR. El Mismo Menú
+Está En El Icono De La Bandeja, Junto Al Reloj.
+
+Al Abrir, La Ventana Revolotea Dos Segundos Por La Pantalla Haciéndose
+Pequeña Y Grande Y Pum, En El Centro. Y Al Cerrar Hace La Locura Al
+Revés Y Se Cierra. Si Pinchas O Tocas Una Tecla Se Corta Y Queda
+Centrada, Que No Quiero Secuestrarle El PC A Nadie. Cerrar Es Inmediato,
+Sin Quedarse El Ratón Con El Reloj Ni Icono Fantasma En La Bandeja. Y
+Solo Se Permite Una Instancia: Si Intentas Abrir Otro, ¿Qué Quieres,
+Minar El Doble De Velocidad? No Se Puede.
 
 ## Las Imágenes, Mejoradas Lo Que Se Puede
 
 Mis Fondos Son De 320x170, Que Es Lo Que Hay En La Placa. Al Ampliarlos
 Los Preparo En Grande Una Sola Vez, Sin Bandas De Color Y Sin Bloques,
-Para Que En Una Pantalla Grande Se Vean Limpios. Pero Lo Digo Claro: El
-Detalle Que No Está En La Imagen Original No Aparece Por Arte De Magia.
-No Invento Dibujo Nuevo, Es Mi Imagen Ampliada Como Dios Manda.
+Para Que En Una Pantalla Grande Se Vean Limpios. Pero Lo Digo Claro:
+Si El Detalle No Está En Mi Imagen Original, Ampliando No Aparece. No
+Invento Dibujo Nuevo, Amplío El Mío Y Ya Está.
 
 ## Las 50 Pantallas
 
-Están Todas, Portadas De Mi Código: El Minero, El Precio, El Reloj, La
+Están Todas, Las Mías De Siempre: El Minero, El Precio, El Reloj, La
 Gráfica, El Halving, El Tiempo De Tu Ciudad Y No El De China, La Luna, Los
 Juegos Con Mi Lógica, El Ajedrez, El Galaxian Donde Los Malos Mueren, Que
 Eso Hubo Que Pelearlo, Y Hasta El SOS. La Barra De Precios De Abajo Es La
@@ -176,10 +212,14 @@ Silencio Total.
 ## El Motor De Hash
 
 Elige Solo El Más Rápido Que Soporte Tu CPU: SHA-NI Si Lo Tiene, Si No
-AVX2, Si No SSE2, Que Ese Vale Hasta Para El Atom, Y Si No El Normal. En
-Auto Ya Va El Bueno, No Hace Falta Tocar Nada. Si Quieres Medir Tu PC,
-`M8AX-NerdMiner-PC.exe --benchmark` Y Sales De Dudas. Y Con `--selftest`
-Compruebas Que Todo Está Bien.
+AVX2, Si No SSE2, Que Ese Vale Hasta Para El Atom, Y Si No El Normal. Los
+Motores Van Entrelazados, Varios Hashes A La Vez Para No Perder Tiempo
+Esperando, Y Cada Hilo Va Fijo A Su Núcleo Físico Primero, Como Hacen
+Los Mineros Buenos, Sea Un i9, Un i5 O Un Pentium 4. En Auto Ya Va El
+Bueno, No Hace Falta Tocar Nada. Si Quieres Medir Tu PC,
+`M8AX-NerdMiner-PC-x64.exe --benchmark` Y Sales De Dudas, Que Ahí Ves
+Qué Motor Te Da Más Y Lo Puedes Poner A Mano En El Config. Y Con
+`--selftest` Compruebas Que Todo Está Bien.
 
 ## Lo Que No Es Igual Que La Placa, Dicho Claro
 
@@ -196,7 +236,7 @@ Compruebas Que Todo Está Bien.
 build64.bat                     Compilar 64 Bits Con Doble Clic
 build32.bat                     Compilar 32 Bits Con Doble Clic
 LICENSE                         Licencia MIT
-src/                            Todo El Código, Comentado Como Lo Escribo Yo
+src/                            Todo Mi Código
 tools/                          Mis Herramientas Para Las Imágenes Y El Icono
 ```
 

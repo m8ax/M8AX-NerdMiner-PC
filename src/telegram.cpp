@@ -1,5 +1,4 @@
-// M8AX - Telegram: Replica De recopilaTelegram(), bloqueCriptos() Y cifrasTelegram() Del Firmware CYD,
-// Con Los Datos Equivalentes Del PC.
+// M8AX - Mi recopilaTelegram() Del Firmware Tal Cual, Con Los Datos Del PC
 #include "telegram.hpp"
 #include <algorithm>
 #include <cmath>
@@ -93,7 +92,7 @@ namespace m8ax
         return std::atoi(b);
     }
 
-    // Luna Iluminada En % ( Aproximacion Sinodica; El Formato Es El Del Firmware )
+    // Luna Iluminada En % Con La Aproximacion Sinodica De Siempre, Como En Mi Firmware
     static std::string lunaTexto(int64_t epoch)
     {
         const double synodic = 29.530588853;
@@ -345,8 +344,7 @@ namespace m8ax
         }
         s += d.sdSpaceText + "\n";
         s += "Plantillas De Bloque - " + std::to_string(d.templates) + "\n";
-        // Como El Firmware: completedShares ( Shares De 32 Bits Aceptados ), No Cada Share De Pool. Netdata
-        // Rellena sharesSent Con Shares32bit.
+        // completedShares: Shares De 32 Bits, No Cada Share De Pool.
         s += "Shares Enviados A La Pool - " + std::to_string(d.sharesSent) + "\n";
         s += "Shares Rechazados ( NO SON ERRORES ) - " +
              std::to_string(d.sharesRejected) + "\n";
@@ -405,5 +403,4 @@ namespace m8ax
         s += "\n------------------------------------------------------------------------------------------------";
         return s;
     }
-
-} // Fin De Namespace M8ax
+}

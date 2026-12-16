@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
 """
-M8AX NerdMiner PC - Genera El Icono Del Programa (src/assets/m8ax.ico)
-Desde Mis Imagenes Originales Ya Embebidas En
-src/assets/m8ax_images.bin (Ver tools/convert_images.py).
+M8AX - Genero src/assets/m8ax.ico Desde Mis Imagenes Ya Embebidas.
+Por Defecto El Logo, Que A 16x16 Se Lee. El Minero Con El Pico Es Muy
+Oscuro Y Se Vuelve Una Mancha, Pero Si Lo Quiero: --fuente minero.
 
-Fuente Por Defecto: El Logo M8AX Blanco Sobre Negro De La Esquina
-Superior Izquierda De initScreen (La Pantalla De Arranque Del
-Firmware). Es El Que Mejor Se Lee En Tamanos Pequenos (16x16 De La
-Bandeja / Barra De Tareas): La ImagenM8AX Del Minero Con El Pico Es
-Muy Oscura Y A 16 Px Se Vuelve Una Mancha. Si Prefiero El
-Minero, Regenero Con:  python tools/make_icon.py --fuente minero
-(Recorte Cuadrado Centrado De ImagenM8AX, Con Un Empujon De Brillo).
-
-El Logo Se Recorta Y Se Centra Sobre Un Cuadrado Negro (Su Propio
-Fondo, No Desentona), Se Amplia A 256x256 Y Se Guarda Un .ico
-Multi-tamano: 16, 24, 32, 48, 64, 128 Y 256. El .ico Se Embebe En
-El .exe Como Recurso ICON id 1 (Ver src/assets/assets.rc), Asi Que
-Es El Icono Del Ejecutable, La Ventana, La Barra De Tareas Y La
-Bandeja Del Sistema.
-
-Requiere Pillow:  pip install pillow
-Uso:  python tools/make_icon.py [--fuente Logo|minero]
+Requiere Pillow: pip install pillow
+Uso: python tools/make_icon.py [--fuente logo|minero]
 """
 import os
 import re
@@ -29,11 +14,10 @@ import sys
 
 from PIL import Image, ImageEnhance, ImageFilter
 
-W, H = 320, 170  # todas las imagenes 320x170 del manifiesto
+W, H = 320, 170
 
 
 def load_image(bin_path, manifest_path, enum_name):
-    """Lee una imagen RGB565 del .bin usando el offset del manifiesto."""
     with open(manifest_path, "r", encoding="utf-8") as f:
         manifest = f.read()
     m = re.search(r"\{%d, %d, (\d+)\},\s*// %s\b" % (W, H, enum_name),
@@ -55,11 +39,8 @@ def load_image(bin_path, manifest_path, enum_name):
 
 
 def icon_from_logo(assets):
-    # Logo M8AX de initScreen: letras M/8/A/X en las esquinas y el
-    # simbolo en el centro, sobre negro. El logo ocupa x=8..100,
-    # y=1..88; recorte con margen sin pillar el texto de la derecha
-    # (x>=102) ni el chip de abajo (y>=90), centrado sobre un
-    # cuadrado negro (el fondo propio del logo).
+    # Logo De initScreen, x=8..100, y=1..88. Recorto Sin Pillar El Texto
+    # De La Derecha Ni El Chip De Abajo Y Lo Centro Sobre Negro.
     img = load_image(os.path.join(assets, "m8ax_images.bin"),
                      os.path.join(assets, "images_manifest.hpp"), "Init")
     logo = img.crop((4, 0, 102, 90))
@@ -71,9 +52,7 @@ def icon_from_logo(assets):
 
 
 def icon_from_miner(assets):
-    # ImagenM8AX: el minero con el pico, recorte cuadrado centrado
-    # (170x170 del centro de 320x170) y brillo subido porque el
-    # original es muy oscuro para un icono.
+    # Recorte Cuadrado Centrado Y Brillo Arriba, Que Es Muy Oscuro.
     img = load_image(os.path.join(assets, "m8ax_images.bin"),
                      os.path.join(assets, "images_manifest.hpp"),
                      "ImagenM8AX")
@@ -98,8 +77,7 @@ def main(argv):
     square = icon_from_logo(assets) if fuente == "logo" \
         else icon_from_miner(assets)
 
-    # Base 256x256 (el mayor tamano del .ico): ampliado suave desde el
-    # original y un pelin de enfoque para que las letras no se laven.
+    # Base 256x256 Con Un Poco De Enfoque, Que Se Lean Las Letras.
     base = square.resize((256, 256), Image.LANCZOS)
     base = base.filter(ImageFilter.UnsharpMask(radius=2, percent=60,
                                                threshold=2))

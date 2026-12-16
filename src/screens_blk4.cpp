@@ -1,12 +1,10 @@
-// M8AX - Pantallas 40 A 49, Las De Mi Firmware ( Esp23_2432s028r.cpp )
+// M8AX - Pantallas 40 A 49, Como En Mi Firmware ( Esp23_2432s028r.cpp )
 // 40 Dado/Moneda, 41 Notas, 42 Calculadora, 43 Simon, 44 Conecta 4,
 // 45 QR, 46 Gracias, 47 Cine MSX, 48 Mensaje, 49 SOS.
-// Coordenadas, Colores RGB565, Textos Y Logica Como Los Tenia. Lo Que
-// Antes Se Tocaba Con El Dedo Ahora Va Con Raton Y Teclado.
-// Aqui Se Repinta Todo Cada Frame. En La CYD Se Pintaba 1 vez/s O En
-// El Bucle De Cada Juego; En PC El Estado Avanza Con c.timeSec Y Los
-// Sorteos Que Alli Salian En Cada Llamada Aqui Salen 1 vez/s, Que Si
-// No A 60 Frames Por Segundo Seria Una Fiesta.
+// Coordenadas, Colores, Textos Y Logica Como Los Tenia. Lo Que Se Tocaba
+// Con El Dedo Ahora Va Con Raton Y Teclado. Se Repinta Todo Cada Frame;
+// El Estado Avanza Con c.timeSec Y Los Sorteos Salen 1 vez/s, Como En
+// La CYD. Si Salen Cada Frame, No Paran De Cambiar.
 #include "screens_common.hpp"
 #include "leds.hpp"
 #include <algorithm>
@@ -24,14 +22,12 @@ namespace m8ax
     namespace
     {
 
-        // Colores TFT_eSPI ( RGB565 ), Como En Mi Firmware
         constexpr uint16_t kBlack = 0x0000, kWhite = 0xFFFF, kRed = 0xF800,
                            kGreen = 0x07E0, kBlue = 0x001F, kCyan = 0x07FF,
                            kMagenta = 0xF81F, kYellow = 0xFFE0, kOrange = 0xFDA0,
                            kGreenYellow = 0xB7E0, kPink = 0xFE19, kViolet = 0x915C,
                            kSkyBlue = 0x867D, kGold = 0xFEA0, kDarkCyan = 0x03EF,
                            kDarkGrey = 0x7BEF, kLightGrey = 0xD69A;
-        // Colors[] De Mi Firmware, Para El QR Y El Gracias
         constexpr uint16_t kColors[15] = {kWhite, kRed, kGreen, kBlue, kYellow, kCyan,
                                           kMagenta, kOrange, kGreenYellow, kPink,
                                           kViolet, kSkyBlue, 0x04FF, kGold, 0xF810};
@@ -65,12 +61,9 @@ namespace m8ax
         void txtMC(ScreenContext &c, int cx, int cy, const std::string &s, int size,
                    uint16_t colr)
         {
-            // Ojo Al Centrar En Vertical. Con Segoe UI/GDI La Caja Del Texto
-            // Lleva Aire Por Encima De La Mayuscula: La Linea Base Va A
-            // ~1,08*Size Del Borde De Arriba Y La Mayuscula Mide ~0,70*Size.
-            // Si Centras La Caja ( Cy - size/2 ), La Letra Queda ~0,23*Size Por
-            // Debajo Del Centro Del Boton O Del Circulo. Se Sube Eso Y El
-            // Centro De La Letra Cae En Cy, Que Es Lo Que Se Ve.
+            // Ojo Al Centrar En Vertical: Con Segoe La Caja Lleva Aire Por Encima De
+            // La Mayuscula ( Base A ~1,08*Size, Mayuscula ~0,70*Size ). Si Centras
+            // La Caja, La Letra Queda ~0,23*Size Baja. La Subo Eso Y Queda En Cy.
             int subida = int(size * 0.23f + 0.5f);
             c.gfx.text(cx, cy - size / 2 - subida, s, size, c565(colr), 1);
         }
@@ -86,11 +79,9 @@ namespace m8ax
         }
 
         // Cabecera De Los Juegos: [<] [>] ................ [LUZ]
-        // Para Los LEDs Virtuales ( Notas/Calculadora/Simon/Conecta 4 ): El
-        // Boton LUZ Va En x=256..317, Y=1..18 ( Centro 287,10 ) Y El Hueco
-        // Libre Queda Justo A Su Izquierda, x~217..252, Y~5..15, Centros Mas
-        // O Menos En 222/234/246, Cy=10. En Esas 4 Pantallas Ahi No Se Dibuja
-        // Nada, Asi Que No Pisan Nada.
+        // ( Notas/Calculadora/Simon/Conecta 4 ). LUZ Va En x=256..317, Y=1..18
+        // Y El Hueco De Los LEDs Queda A Su Izquierda, x~217..252, Y~5..15
+        // ( Centros 222/234/246, Cy=10 ). Ahi No Dibujo Nada.
         void headerButtons(ScreenContext &c)
         {
             c.gfx.fillRoundRect(2, 1, 44, 18, 4, c565(0x0416));
@@ -133,11 +124,10 @@ namespace m8ax
             }
             return false;
         }
-        // C4Cab(): Hora A La Izquierda Y Hashrate A La Derecha ( Simon Y
-        // Conecta 4 ). El Hashrate Acaba En x=212, Antes 250, Para Dejar Libre
-        // El Hueco De Los LEDs A La Izquierda De LUZ ( x~217..252 ) Sin Pisar
-        // El MH/s. Hora x=102..~137, Hashrate x~164..212 ( "999.99 KH/s" Es Lo
-        // Mas Ancho Que Sale ), Los Dos En Y=7, Tam 8, Unidad Con hashUnit.
+        // C4Cab(): Hora A La Izquierda, Hashrate A La Derecha ( Simon Y Conecta
+        // 4 ). El Hashrate Acaba En x=212, Antes 250, Para Dejar Libre El Hueco
+        // De Los LEDs ( x~217..252 ). Hora x=102..~137, Hashrate x~164..212,
+        // Y=7, Tam 8, Unidad Con hashUnit.
         void cabHoraHash(ScreenContext &c)
         {
             auto tm = scr::localNow();
@@ -200,7 +190,6 @@ namespace m8ax
                 p[0] = char(std::toupper((unsigned char)p[0]));
             return p;
         }
-        // numeroAEscrito() De Mi Firmware, Tal Cual Estaba
         std::string numeroAEscrito(int num, bool esDecimal = false)
         {
             if (num < 0 || num > 9999)
@@ -317,14 +306,11 @@ namespace m8ax
         void dibujarMoneda(ScreenContext &c, int moneda, int x, int y)
         {
             c.gfx.drawCircle(x, y, 45, c565(kWhite));
-            // Letra Tam7 ( 56 px ) En El Centro Del Circulo: C Verde Cara, X
-            // Roja Cruz. En Horizontal, Align=1 Centra El Ancho De Verdad De La
-            // Letra En x, Sin El +2 px Que Llevaba La C Y La Corria A La
-            // Derecha. En Vertical Pasa Lo De txtMC: Con Segoe UI/GDI La
-            // Mayuscula Va Baja En Su Caja ( Base A ~1,08*Size De Arriba, Alto
-            // ~0,70*Size ), Asi Que El Borde De Arriba Va A Y - 0,73*56 = Y - 41
-            // Y El Centro De La Letra Cae En El Centro Del Circulo. Antes Iba A
-            // Y - 21 Y Quedaba Pegada Abajo.
+            // Letra Tam7 ( 56 px ) En El Centro Del Circulo: C Verde, X Roja.
+            // Align=1 Centra El Ancho Real En x. En Vertical, Con Segoe La
+            // Mayuscula Va Baja En Su Caja, Asi Que El Borde Va A Y - 41 Y El Centro
+            // De La Letra Cae En El Centro Del Circulo. Antes Y - 21 Y Quedaba
+            // Pegada Abajo.
             const char *letra = moneda == 0 ? "C" : "X";
             c.gfx.text(x, y - 41, letra, 56, c565(moneda == 0 ? kGreen : kRed), 1);
         }
@@ -363,11 +349,9 @@ namespace m8ax
             }
             static const Img fondos[4] = {Img::ImagenM8AX, Img::RelojLunar,
                                           Img::Quote1, Img::Quote2};
-            // Ninguno De Los 4 Fondos Lleva El KH/s Impreso En El Dibujo
-            // ( Mirados Los Assets 320x170: ImagenM8AX/RelojLunar Solo Llevan El
-            // M8AX, Quote1/Quote2 Son Fotos Sin Hashrate ). El Numero Y La
-            // Unidad De Abajo Van En Vivo Sobre La Imagen, Que Se Repinta Cada
-            // Frame. No Hay KH/s Viejo Que Tapar.
+            // Ningun Fondo Lleva El KH/s Impreso ( ImagenM8AX/RelojLunar Solo Llevan
+            // El M8AX, Quote1/Quote2 Son Fotos ). Numero Y Unidad Van En Vivo Sobre
+            // La Imagen. No Hay KH/s Viejo Que Tapar.
             drawImage(c.gfx, fondos[fondoDado], 0, 0);
             scr::bottomBar(c); // printPoolData()
 
@@ -379,8 +363,8 @@ namespace m8ax
             txtTL(c, 108, 99, std::string("MONEDA - ") + (moneda == 0 ? "CARA" : "CRUZ"),
                   8, kWhite);
             txtTL(c, 108, 110, horaStr, 8, kWhite);
-            // Sin Linea TEMP. En PC No Hay Temperatura Del Chip Y Salia Un
-            // Disparate ( "TEMP - -4 G" ). Fuera, Que Lo Pedi En El Cuarto Repaso.
+            // Sin Linea TEMP: En PC No Hay Temperatura Del Chip Y Salia
+            // "TEMP - -4 G". Fuera.
             txtTL(c, 46, 4, "EL DADO Y LA MONEDA", 16, kWhite);
             txtTL(c, 46, 27, "DE LA SUERTE", 16, kWhite);
 
@@ -415,7 +399,6 @@ namespace m8ax
                 if (!linea.empty())
                     txtTL(c, 0, y, linea, 16, kWhite);
             }
-            // Hashrate Numerico
             txtTL(c, 115, 50, cadena, 16, kWhite);
             txtTL(c, 114, 69, " " + scr::hashUnit(c), 16, kWhite);
         }
@@ -716,7 +699,6 @@ namespace m8ax
                 nta.init = true;
                 ntaCarga(c);
             }
-            // ---- Entrada: Teclado PC ----
             if (c.input.typed == '\r')
                 ntaTecla(c, 4, 7); // ENTER
             else if (c.input.typed >= 32 && c.input.typed < 127)
@@ -745,7 +727,6 @@ namespace m8ax
                 nta.cursor = true;
                 nta.curT = c.timeSec;
             }
-            // ---- Entrada: Raton ----
             if (c.input.clicked)
             {
                 int x = c.input.clickX, y = c.input.clickY;
@@ -822,7 +803,6 @@ namespace m8ax
             if (nta.dirty && c.timeSec - nta.tCambio > 3.0)
                 ntaGuarda();
 
-            // ---- Dibujo ----
             c.gfx.fillRect(0, 0, FB_W, FB_H, c565(kBlack));
             headerButtons(c);
             bool seguro = nta.borraT >= 0;
@@ -863,14 +843,12 @@ namespace m8ax
                     txtTL(c, NTA_TX + m * 6, NTA_TY + r * NTA_LH,
                           std::string(1, nta.txt[j]), 8, kWhite);
             }
-            // Barrita De Scroll
             if (ntaN > NTA_ROWS)
             {
                 int h = std::max(6, 74 * NTA_ROWS / ntaN);
                 int y = 24 + (74 - h) * nta.top / (ntaN - NTA_ROWS);
                 c.gfx.fillRect(316, y, 3, h, c565(kDarkGrey));
             }
-            // Cursor: Celda Invertida De 6x8
             {
                 int r = f - nta.top;
                 if (r >= 0 && r < NTA_ROWS)
@@ -1149,7 +1127,6 @@ namespace m8ax
             // Hashrate Centrado En x=175, Acaba En x~197: El Hueco De Los LEDs x~217..252 Queda Libre
             txtTC(c, 175, 7, scr::hashOrig(c) + " " + scr::hashUnit(c), 8, kCyan);
             c.gfx.rect(0, 22, 320, 52, c565(kDarkCyan));
-            // Pantalla De La Cuenta: Expresion (Ultimos 25) Y Resultado
             std::string vis = calS.expr.size() > 25
                                   ? calS.expr.substr(calS.expr.size() - 25)
                                   : calS.expr;
@@ -1178,7 +1155,6 @@ namespace m8ax
                 colRes = 0xBDF7;
             }
             c.gfx.textFit(314, 46, res, res.size() <= 16 ? 24 : 16, c565(colRes), 2, 308);
-            // Teclas
             for (int r = 0; r < 5; r++)
                 for (int col = 0; col < 5; col++)
                 {
@@ -1497,9 +1473,8 @@ namespace m8ax
             }
             return r;
         }
-        // M8AX - Contar Bits Y Buscar El Primer 1 Sin __builtin_*, Que Eso Es
-        // De Otro Compilador Y En Visual Studio No Existe ( Error C3861 ). A Mano, Que El
-        // Conecta 4 No Necesita Mas Y Asi Compila En Cualquier Sitio.
+        // M8AX - Contar Bits Y Buscar El Primer 1 A Mano, Sin __builtin_*, Que En
+        // Visual Studio No Existe ( Error C3861 ). Para El Conecta 4 Sobran.
         static int c4Popcount(uint64_t x)
         {
             x = x - ((x >> 1) & 0x5555555555555555ULL);
@@ -1800,7 +1775,6 @@ namespace m8ax
                     }
                 }
             }
-            // Le Toca A La CPU
             if (!c4.fin && c4.turno == 1 && !c4.anim)
             {
                 if (c4.cpuAt < 0)
@@ -1968,7 +1942,6 @@ namespace m8ax
                 if (bits[i])
                     data[i >> 3] |= uint8_t(0x80 >> (i & 7));
 
-            // Bloques + ECC + Entrelazado
             int numBlk = QR_NUM_BLK[version - 1], eccLen = QR_ECC_BLK[version - 1];
             int totalCw = QR_TOTAL_CW[version - 1];
             int numShort = numBlk - totalCw % numBlk;
@@ -1993,7 +1966,6 @@ namespace m8ax
                     if (i != size_t(shortLen - eccLen) || j >= numShort)
                         all.push_back(blocks[j][i]);
 
-            // Matriz Con Patrones De Funcion
             int size = version * 4 + 17;
             std::vector<int8_t> mod(size_t(size * size), -1); // -1 Libre, 0 Claro, 1 Oscuro
             auto setF = [&](int x, int y, bool dark)
@@ -2299,25 +2271,21 @@ namespace m8ax
             c.gfx.fillRect(0, 0, 320, 170, c565(kBlack));
             scr::bottomBar(c); // printPoolData()
             uint16_t colr = kColors[colorI];
-            // DONAME / BITCOIN / SITE / MOLA MI / TRABAJO En Vertical, Tam3
             static const struct
             {
                 int x, y;
                 char ch;
             } LETRAS[] = {
                 {20, 1, 'D'}, {20, 30, 'O'}, {20, 60, 'N'}, {20, 90, 'A'}, {20, 120, 'M'}, {20, 149, 'E'}, {50, 1, 'B'}, {50, 26, 'I'}, {50, 51, 'T'}, {50, 76, 'C'}, {50, 101, 'O'}, {50, 126, 'I'}, {50, 151, 'N'}, {242, 20, 'S'}, {242, 55, 'I'}, {242, 106, 'T'}, {242, 131, 'E'}, {272, 1, 'M'}, {272, 26, 'O'}, {272, 51, 'L'}, {272, 76, 'A'}, {272, 126, 'M'}, {272, 151, 'I'}, {300, 1, 'T'}, {300, 26, 'R'}, {300, 51, 'A'}, {300, 76, 'B'}, {300, 101, 'A'}, {300, 126, 'J'}, {300, 151, 'O'}};
-            // Mis Y De La CYD Llegan A 149/151, Pero Con La Fuente Del PC La
-            // Linea Base Va A ~1,08*24 = 26 px Bajo La Y, O Sea A 175/177, Y Las
-            // Ultimas Letras Pisaban La Barra De Precios, Que Empieza En 170.
-            // Subidas 9 px Todas: La Primera Mayuscula Queda Arriba Del Todo
-            // ( Su Borde Va A ~0,38*24 = 9 px Bajo La Y, A Y=1 ) Y La Ultima Base
-            // A 166/168, Justo Encima De La Barra. Sin Encoger La Letra.
+            // Mis Y De La CYD Llegan A 149/151, Pero Con Segoe La Base Va A
+            // ~1,08*24 = 26 px Bajo La Y ( 175/177 ) Y Las Ultimas Letras Pisaban
+            // La Barra De Precios ( Y=170 ). Subidas 9 px: La Primera Queda Arriba
+            // ( Y=1 ) Y La Ultima Base En 166/168, Encima De La Barra.
             for (auto &l : LETRAS)
                 txtTL(c, l.x, l.y - 9, std::string(1, l.ch), 24, colr);
             // Hashrate En (128,160) Tam 8, Acaba En x~172 Con "24.04 MH/s" Y En
-            // ~176 Con "999.99 KH/s". A Su Derecha Queda Libre x~182..238,
-            // Y~158..170 Para Los 3 LEDs Virtuales, Antes De Las Letras SITE De
-            // x=242. Ahi No Dibujar Nada.
+            // ~176 Con "999.99 KH/s". Libre x~182..238, Y~158..170 Para Los LEDs,
+            // Antes De Las Letras SITE ( x=242 ). Ahi No Dibujar Nada.
             txtTL(c, 128, 160, scr::hashOrig(c) + " " + scr::hashUnit(c), 8, colr);
 
             // Mi Direccion BTC De Donaciones, La De Mi Firmware ( Btcm8 En
@@ -2373,11 +2341,9 @@ namespace m8ax
             c.gfx.fillRect(0, 0, 320, 170, c565(kBlack));
             scr::bottomBar(c); // printPoolData()
             uint16_t colr = kColors[colorI];
-            // Todo Centrado En x=160: Titulo, Webs Y El Hashrate De Abajo.
-            // Titulo Mas Grande ( 24 -> 40, Con textFit Por Si No Cabe ) Y
-            // Subido A Y=-4 Para Que La Linea Base Quede Donde Estaba, Sobre
-            // 39 ( Antes 15+26, Ahora -4+43 ), Sin Pegarse Al Hashrate Gigante
-            // De Y=60.
+            // Todo Centrado En x=160. Titulo Mas Grande ( 24 -> 40, Con textFit ) Y
+            // Subido A Y=-4 Para Que La Base Quede Donde Estaba ( ~39 ), Sin Pegarse
+            // Al Hashrate Gigante De Y=60.
             c.gfx.textFit(160, -4, "... GRACIAS ...", 40, c565(colr), 1, 316);
             txtTC(c, 160, 118, "https://youtube.com/m8ax", 16, colr);
             txtTC(c, 160, 145, "https://paypal.me/m8ax/5", 16, colr);
@@ -2390,10 +2356,9 @@ namespace m8ax
                 if (py < 170)
                     c.gfx.pixel(px, py, c565(kColors[r3 % 15]));
             }
-            // Hashrate Grande Tam7, Encima De Los Puntos. En PC Lleva La Unidad
-            // Detras ( En La CYD No La Ponia, Siempre Era KH/s Y Ya ). Numero Y
-            // Unidad Centrados En x=160, Y Si El Numero Es Muy Largo Se Encoge
-            // Hasta Que Quepa.
+            // Hashrate Grande Tam7 Sobre Los Puntos. En PC Con La Unidad Detras ( En
+            // La CYD No La Ponia, Siempre Era KH/s ). Centrado En x=160 Y Encoge Si
+            // No Cabe.
             {
                 std::string h46 = scr::hashOrig(c);
                 std::string u46 = scr::hashUnit(c);
@@ -2403,8 +2368,8 @@ namespace m8ax
                     tam -= 4;
                 int total = c.gfx.textWidth(h46, tam) + 4 + c.gfx.textWidth(u46, 24);
                 int x0 = (320 - total) / 2;
-                // Subido 12 px ( Y=60 -> 48, Lo Pedi En El Sexto Repaso ): Queda
-                // En El Centro Entre El Titulo Y Las Webs, Sin Pisarlas
+                // Subido 12 px ( Y=60 -> 48 ): En El Centro Entre El Titulo Y Las Webs,
+                // Sin Pisarlas
                 txtTL(c, x0, 48, h46, tam, colr);
                 txtTL(c, x0 + c.gfx.textWidth(h46, tam) + 4, 48 + 32, u46, 24, colr);
             }
@@ -2927,23 +2892,18 @@ namespace m8ax
                 cineBlockHeight = c.data.blockHeight;
             }
 
-            // Cabecera: Fecha Y Hora A La Izquierda, Hashrate A La Derecha (Fuente 2)
             c.gfx.fillRect(0, 0, 320, CINE_Y0, c565(kBlack));
             auto tm = scr::localNow();
             char hora[40];
             snprintf(hora, sizeof hora, "%02d/%02d/%04d  %02d:%02d:%02d",
                      tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900,
                      tm.tm_hour, tm.tm_min, tm.tm_sec);
-            // Fecha Y Hora En (2,-5) Tam 16: "14/12/2026  17:12:21" Acaba En
-            // x~187 ( La Hora Sola Va De x~108 A ~187 ). Hashrate Pegado A La
-            // Derecha, Borde En x=318, Empieza Sobre x~230 Con "24.04 MH/s".
-            // Entre Los Dos Queda Libre x~192..227, Y~2..14 Para Los 3 LEDs
-            // Virtuales. Ahi No Dibujar Nada.
-            // Y=-5, Antes 0: Con La Fuente Del PC La Letra Va Baja En Su Caja
-            // ( Borde De Arriba A ~0,38*16 = 6 px Bajo La Y, Base A ~17 px ) Y A
-            // Y=0 Se Veia Baja Y Pisaba El Primer Fotograma, Que Va En Y=16. A
-            // Y=-5 Va De Y~1 A Y~12, Arriba Del Todo, Dentro De La Cabecera De
-            // 16 px.
+            // Fecha Y Hora En (2,-5) Tam 16: Acaba En x~187. Hashrate A La Derecha,
+            // Borde En x=318, Empieza Hacia x~230 Con "24.04 MH/s". Libre
+            // x~192..227, Y~2..14 Para Los LEDs. Ahi No Dibujar Nada.
+            // Y=-5, Antes 0: Con Segoe La Letra Va Baja En Su Caja Y A Y=0 Pisaba
+            // El Primer Fotograma ( Y=16 ). A Y=-5 Va De Y~1 A Y~12, Dentro De La
+            // Cabecera De 16 px.
             txtTL(c, 2, -5, hora, 16, kWhite);
             txtTR(c, 318, -5, scr::hashOrig(c) + " " + scr::hashUnit(c), 16, kGreen);
 
@@ -3022,16 +2982,11 @@ namespace m8ax
             if (!hay)
             {
                 c.gfx.fillRect(0, 0, FB_W, FB_H, c565(kBlack));
-                // En La CYD Pongo Mi IP Local ( WiFi.localIP() ), La MAC Y Las
-                // Claves De La Web. En PC Va La IP Local Del PC ( data.localIp,
-                // La De Casa, Que Es Por Donde Se Entra A La Web ), Nunca La
-                // Publica. Si Aun No Se Sabe, Esa Linea No Sale Hasta Que
-                // Llegue. Usuario Y Clave De La Web, Los Del config.ini Si Estan
-                // Puestos. MAC No, Que Aqui No Hay Ese Dato.
-                // Todo Centrado: x=160 Y Las Lineas Que Salen De Verdad,
-                // Centradas En Vertical En Los 240 px. Antes El Bloque Era Fijo
-                // De 164 px Con El Hueco De La MAC En Medio Y, Sin usuario/clave,
-                // Todo Quedaba Corrido Hacia Arriba.
+                // En La CYD Pongo Mi IP Local, La MAC Y Las Claves De La Web. En PC Va La
+                // IP Local Del PC ( data.localIp ), Nunca La Publica. Si Aun No Se Sabe,
+                // Esa Linea No Sale. Usuario Y Clave, Los Del config.ini. MAC No, Que
+                // Aqui No Hay Ese Dato. Todo Centrado En x=160 Y En Vertical En Los
+                // 240 px, Segun Las Lineas Que Salgan.
                 std::string ip;
                 {
                     std::lock_guard<std::mutex> lk(c.data.mutex);
@@ -3050,10 +3005,9 @@ namespace m8ax
                     lineas.push_back({"Usuario: " + c.cfg.webUser, 16});
                 if (!c.cfg.webPassword.empty())
                     lineas.push_back({"Password: " + c.cfg.webPassword, 16});
-                // Centros: 36 px Del Titulo A La Siguiente Linea Y 24 px Entre
-                // Las Demas. Lo Que Ocupa El Bloque Es La Distancia Entre El
-                // Primer Centro Y El Ultimo, Mas Media Mayuscula Del Titulo ( 8 )
-                // Y Media De La Ultima ( 6 ).
+                // Centros: 36 px Del Titulo A La Siguiente Linea, 24 px Entre Las Demas.
+                // El Bloque Mide Del Primer Centro Al Ultimo, Mas Media Mayuscula Del
+                // Titulo ( 8 ) Y Media De La Ultima ( 6 ).
                 int span = 36 + 24 * (int(lineas.size()) - 2);
                 int cy = (FB_H - (span + 14)) / 2 + 8;
                 for (size_t i = 0; i < lineas.size(); i++)
@@ -3089,24 +3043,16 @@ namespace m8ax
         }
 
         // ---------------------------------------------------------------- 49: SOS
-        // M8AX - S O S En Morse, Blanco Y Negro, Con Las Letras En El Color
-        // Contrario. Abajo, Hora Y Fecha A La Izquierda Y Hashrate A La
-        // Derecha. Los Tiempos Son Los De Mi Firmware ( SOS_PUNTO_MS Y Demas
-        // En Esp23_2432s028r.cpp ):
-        //   Punto 150 ms Blanco, Raya 450 ms Blanco (3 Puntos),
-        //   Pausa Entre Destellos De Una Letra 150 ms Negro,
-        //   Pausa Entre Letras 300 ms Negro, Pausa Final 900 ms Negro.
-        // Secuencia (ms, + Blanco / - Negro):
-        //   S: +150 -150 +150 -150 +150 -300
-        //   O: +450 -150 +450 -150 +450 -300
-        //   S: +150 -150 +150 -150 +150 -900
-        // Periodo Total De Una Vuelta: 4650 ms.
-        // La Fase Sale De c.timeSec Tal Cual, Sin Empezar De Cero Al Entrar:
-        // faseMs = Fmod(c.timeSec * 1000, 4650). Blanco Si faseMs Cae En Un
-        // Tramo Positivo De Arriba, Negro Si Cae En Uno Negativo.
-        // SIN Pitidos. Lo Pedi En El Cuarto Repaso: Fuera Pitidos De Todo
-        // Menos Las Horas En Punto Y Media, Que Las Lleva Main. Esta Pantalla
-        // Solo Destella, No Suena Nada.
+        // S O S En Morse, Blanco Y Negro, Letras En El Color Contrario. Abajo,
+        // Hora Y Fecha A La Izquierda Y Hashrate A La Derecha.
+        // Tiempos De Mi Firmware: Punto 150 ms Blanco, Raya 450 ms, Pausa Entre
+        // Destellos 150 ms Negro, Entre Letras 300 ms, Final 900 ms.
+        // S: +150 -150 +150 -150 +150 -300
+        // O: +450 -150 +450 -150 +450 -300
+        // S: +150 -150 +150 -150 +150 -900
+        // Una Vuelta: 4650 ms. faseMs = Fmod(c.timeSec * 1000, 4650), Sin
+        // Empezar De Cero Al Entrar. Blanco En Tramo Positivo, Negro En
+        // Negativo. Sin Pitidos, Solo Destella.
         static void sosLetra(ScreenContext &c, char ch, int x, int y, uint16_t colr)
         {
             c.gfx.fillRect(x, y, 64, 16, c565(colr));      // Arriba
@@ -3132,7 +3078,6 @@ namespace m8ax
                 return;
             }
 
-            // Las Constantes Del SOS ( Mirar Arriba ). Solo Destello, Sin Pitidos.
             constexpr int SOS_PUNTO_MS = 150;    // Destello Blanco Corto
             constexpr int SOS_RAYA_MS = 450;     // Destello Blanco Largo (3 Puntos)
             constexpr int SOS_PAUSA_MS = 150;    // Negro Entre Destellos De Una Letra
@@ -3164,7 +3109,7 @@ namespace m8ax
                 }
                 t -= std::abs(d);
             }
-            { // Los 3 LEDs Con El Destello Morse, Y Sin Pitido, Que Lo Pedi Yo
+            { // Los 3 LEDs Con El Destello Morse, Sin Pitido
                 auto tmL = scr::localNow();
                 uint8_t br = (tmL.tm_hour >= 20 || tmL.tm_hour < 8) ? 15 : 255;
                 gameLedSet(encendido, encendido, encendido, br);

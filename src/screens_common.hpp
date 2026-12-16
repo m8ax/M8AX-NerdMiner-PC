@@ -70,7 +70,6 @@ namespace m8ax
                      (long long)((s / 60) % 60), (long long)(s % 60));
             return b;
         }
-        // Cabecera Y Pie Comunes, Estilo M8AX
         static inline void header(ScreenContext &c, const std::string &title, Color accent = palette::ORANGE)
         {
             c.gfx.fillRect(0, 0, FB_W, 22, palette::NAVY);
@@ -108,8 +107,8 @@ namespace m8ax
             double b = 0.5 + 0.5 * std::sin(t * 6.2831 + 4.188);
             return col(uint8_t(r * 255), uint8_t(g * 255), uint8_t(b * 255));
         }
-        // Barra De Hashrate Lineal Con Fondo De Escala FIJO De 500 MH/s: A 500 MH/s O Mas La Barra Va A Tope,
-        // Sin Pasarse. El Numero Sigue Poniendo El Hashrate Real.
+        // Barra De Hashrate, Escala Fija 0..500 MH/s. Si Pasa De 500, A Tope.
+        // El Numero Pone El Hashrate Real.
         static inline void hashrateBar(ScreenContext &c, int x, int y, int w, int h)
         {
             double frac = std::clamp(c.stats.hashrate.load() / 500000000.0, 0.0, 1.0);
@@ -146,17 +145,14 @@ namespace m8ax
             c.gfx.circle(cx, cy, r - 3, col(200, 120, 10), false);
             int size = int(r * 1.25);
             c.gfx.text(cx, cy - size / 2, "B", size, palette::WHITE, 1);
-            // Brillo Girando
             int gx = cx + int(std::cos(spin) * r * 0.7);
             int gy = cy + int(std::sin(spin) * r * 0.7);
             c.gfx.circle(gx, gy, std::max(2, r / 8), col(255, 230, 150), true);
         }
 
-        // ---- Datos Tal Como Los Ve El Firmware Original ( Mineria Y Red ) ---- Hashrate En KH/s, Que Es La
-        // Unidad De Todas Las Pantallas Originales.
         static inline double khs(ScreenContext &c) { return c.stats.hashrate.load() / 1000.0; }
-        // currentHashRate Del Firmware: KH/s Con 2 Decimales ( 999.99 ). En PC, Si Pasa De 999.99 Se Usa El
-        // Formato Adaptativo Ya Acordado ( MH/s Y Para Arriba ) Para Que Quepa.
+        // currentHashRate De Mi Firmware: KH/s Con 2 Decimales. En PC, Si Pasa De
+        // 999.99, Subo De Unidad ( MH/s Y Para Arriba ), Que Si No No Cabe.
         static inline std::string hashOrig(ScreenContext &c)
         {
             double k = khs(c);
@@ -178,23 +174,17 @@ namespace m8ax
             size_t sp = s.find(' ');
             return sp == std::string::npos ? "KH/s" : s.substr(sp + 1);
         }
-        // Los Fondos Miner/Price/MinerClock Llevan "KH/s" Impreso En La Imagen, En Negro, Pero NO En El Mismo
-        // Sitio En Las Tres ( Medido Pixel A Pixel Sobre El Asset RGB565; Glifo Impreso, Con Su Halo De
-        // Antialias ): MinerScreen x=135..161, Y=145..153 ( Sobre El Poligono Rojo ); priceScreen x=102..128,
-        // Y=149..157 ( Rojo, Y A Su Derecha Azul ); minerClockScreen x=102..128, Y=149..157 ( Morado, Y A Su
-        // Derecha Amarillo ). El Rectangulo Unico Anterior ( 123,145,32x14 ) No Coincidia Con Ninguno: En Miner
-        // Dejaba El "/s" Fuera Y En Price/MinerClock Tapaba El Poligono Azul O Amarillo Dejando El KH/s Casi
-        // Entero A La Vista. En PC El Numero Puede Ir En MH/s O Mas ( 24.04 En Un I5-10210U ): Si La Unidad Ya
-        // No Es KH/s Se Borra La Impresa Y Se Dibuja La Correcta En El Mismo Sitio, Tamano ( Glifo De 8 px De
-        // Alto Y Unos 27 De Ancho: Segoe Bold Tam 11, Con El Texto 4 px Por Encima Del Glifo Por El Relleno De
-        // Celda ) Y Color ( Negro ). A 999.99 KH/s O Menos No Se Toca La Imagen Original. El Borrado No Es Un
-        // Rectangulo De Color Plano, Que Se Notaba: Se Repintan SOLO Los Pixeles Oscuros Del Glifo ( Canal
-        // Maximo Menor De 160; El Fondo Rojo O Morado De Esas Zonas Tiene El Canal Maximo De 160 Para Arriba En
-        // Todos Sus Pixeles, Patron Incluido ) Interpolando En Cada Fila Entre Los Pixeles De Fondo Limpio Mas
-        // Cercanos A Izquierda Y Derecha, Muestreados Del Propio Framebuffer. El Patron Y El Degradado Del
-        // Resto Del Rectangulo Quedan Intactos. (x,Y,W,H) Es El Rectangulo A Limpiar ( Glifo + 2 px De Margen
-        // ), (Tx,Ty) El Origen Del Texto De La Unidad Nueva, Y Fondo Solo Se Usa Si No Hubiera Ningun Pixel
-        // Limpio En La Fila ( Asset De Imagenes No Cargado ).
+        // Los Fondos Miner/Price/MinerClock Llevan "KH/s" Impreso En Negro, Cada Uno En
+        // Su Sitio: MinerScreen x=135..161, Y=145..153; priceScreen Y minerClockScreen
+        // x=102..128, Y=149..157. El Rectangulo De Antes ( 123,145,32x14 ) No Tapaba Bien
+        // Ninguno. En PC, Si La Unidad Ya No Es KH/s, Borro La Impresa Y Escribo La Buena
+        // Encima, En Negro Y Tam 11 ( El Glifo Impreso Mide 8 px De Alto Y Unos 27 De
+        // Ancho; El Texto Va 4 px Mas Arriba Por El Relleno De Celda De Segoe ).
+        // Solo Toco Los Pixeles Oscuros Del Glifo ( Canal Maximo < 160; El Fondo Rojo O
+        // Morado Va De 160 Para Arriba ) Y Los Relleno Interpolando Entre El Fondo Limpio
+        // De Izquierda Y Derecha. Asi No Se Nota El Borrado. (x,Y,W,H) Es Lo Que Limpio,
+        // (Tx,Ty) Donde Escribo La Unidad Y Fondo Solo Vale Si En Esa Fila No Hay Pixel
+        // Limpio. A 999.99 KH/s O Menos No Toco La Imagen.
         static inline void fixPrintedUnit(ScreenContext &c, int x, int y, int w,
                                           int h, int tx, int ty, Color fondo)
         {
@@ -248,24 +238,21 @@ namespace m8ax
             }
             c.gfx.text(tx, ty, u, 11, palette::BLACK);
         }
-        // ---- Escala De Barras, Aguja, ECG Y Graficas: Fondo FIJO 500 MH/s ---- Tope Fijo De 500 MH/s En
-        // Graficas, Barras De Hashrate Y Aguja: Si Alguien Pasa, Barra A Tope. Sustituye A La Escala Adaptativa
-        // Con Tope 200 MH/s, Que Hacia Subir Y Bajar La Grafica. El Numero Del Hashrate Sigue Poniendo El Real
-        // Aunque Pase De 500. Todos Los Bloques Deben Usar Estos Tres Helpers.
+        // Escala Fija 0..500 MH/s En Barras, Aguja Y Graficas. Si Pasa, A Tope.
+        // Antes La Escala Se Movia Y La Grafica Subia Y Bajaba Sola. El Numero
+        // Sigue Poniendo El Hashrate Real.
         static inline double hashScaleMaxHs(ScreenContext &)
         {
-            return 500000000.0; // 500 MH/s Fijos, Ni Mas Ni Menos
+            return 500000000.0;
         }
         static inline double hashFrac(ScreenContext &c)
         {
             return std::clamp(c.stats.hashrate.load() / hashScaleMaxHs(c), 0.0, 1.0);
         }
-        // Etiqueta Del Fondo De Escala, Siempre La Misma: "500 MH/s"
         static inline std::string hashScaleLabel(ScreenContext &)
         {
             return "500 MH/s";
         }
-        // Hashrate Suelto En Su Unidad Adaptativa: "24.04 MH/s", "850.10 KH/s"
         static inline std::string hashShort(double hs) { return formatHashrate(hs); }
         // True Solo En El Primer Frame Tras Entrar En Esta Pantalla ( hasChangedScreen )
         static inline bool entered(ScreenContext &c)
@@ -277,7 +264,6 @@ namespace m8ax
             lastT = c.timeSec;
             return e;
         }
-        // formatoPrecio() Del Firmware, Tal Cual
         static inline std::string formatoPrecio(double p)
         {
             if (p <= 0)
@@ -295,19 +281,15 @@ namespace m8ax
                 snprintf(b, sizeof b, "%.4f", p);
             return b;
         }
-        // printPoolData() Y barraRecuadro() Del Firmware: Fondo bottonPoolScreen En Y=170 ( 320x70 ) Y 3
-        // Recuadros Con 2 Monedas Cada Uno ( Pagina De 6 Que Rota Cada Minuto ), Con El Pie De Cada Recuadro.
-        // Coordenadas Y Colores Originales.
         static inline void bottomBar(ScreenContext &c)
         {
-            // printPoolData(): Con La Pool Testnet La Barra Es Verde Oscura Y Pone TESTNET
             if (c.cfg.pool == "tn.vkbit.com")
             {
                 c.gfx.fillRect(0, 170, 320, 70, c565(0x03E0));      // TFT_DARKGREEN
                 c.gfx.text(50, 185, "TESTNET", 48, palette::WHITE); // FF24
                 return;
             }
-            drawImage(c.gfx, Img::BottomPool, 0, 170); // bottonPoolScreen, El Azul
+            drawImage(c.gfx, Img::BottomPool, 0, 170);
             std::vector<std::pair<std::string, double>> prices;
             {
                 std::lock_guard<std::mutex> lk(c.data.mutex);
@@ -344,13 +326,10 @@ namespace m8ax
                     int tend = idx < 18 ? tendencia[idx] : 0;
                     int y = BARRA_FILA_Y[fila];
                     int xl = ox + 54 - 46, xr = ox + 54 + 46;
-                    // Simbolo, Precio Y USDT TODOS Al Mismo Tamano Fijo 9, Sin Auto-Ajuste Individual: Unos
-                    // Precios Salian Mas Grandes Que Otros Y Luego Se Montaban Unos Con Otros. En Cada Recuadro
-                    // De Unos 106 px El Peor Caso Es Simbolo De 4 Letras ( DOGE/AVAX/LINK ) + Precio De 6
-                    // Caracteres ( 123456 O 0.1234 ) + USDT: A Tamano 10/11, Lo De Antes, Suman Mas Que Los 88
-                    // px Utiles Entre Xl Y Xr Y Se Pisan. A 9 ( Segoe Bold: Mayuscula Unos 6 px, Digito Unos 5
-                    // px ) Ocupan Unos 24 + 30 + 24 = 78 px Y Quedan Unos 5 px De Hueco A Cada Lado Del Precio,
-                    // Igual En Los 6 Precios De La Barra.
+                    // Simbolo, Precio Y USDT A Tam 9, Todos Igual. Antes Cada Uno Iba A Su Tamano
+                    // Y Se Pisaban. En 106 px De Recuadro, Lo Peor Es Simbolo De 4 Letras + Precio
+                    // De 6 Caracteres + USDT: A Tam 9 Son Unos 24 + 30 + 24 = 78 px Y Cabe En Los
+                    // 88 px Utiles. A Tam 10/11 No Cabia.
                     c.gfx.text(xl, y + 1, sym, 9, c565(0xFFE0));       // TFT_YELLOW
                     c.gfx.text(xr, y + 1, "USDT", 9, c565(0x07FF), 2); // TFT_CYAN
                     Color pc = tend > 0 ? c565(0x07E0) : (tend < 0 ? c565(0xFC00) : palette::WHITE);
@@ -365,5 +344,5 @@ namespace m8ax
             }
         }
 
-    } // Fin De Namespace Scr
-} // Fin De Namespace M8ax
+    }
+}

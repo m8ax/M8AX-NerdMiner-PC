@@ -1,14 +1,11 @@
-// M8AX - Las 50 Pantallas: Dispatch De Las Portadas Del Firmware Original
-// ( Esp23_2432s028r.cpp ), Bloque A Bloque:
-//   screens_blk0.cpp   0-9     screens_blk1.cpp  10-19    screens_blk2.cpp  20-29
-//   screens_blk3.cpp  30-39    screens_blk4.cpp  40-49
-// Nada Inventado: Textos, Posiciones, Colores Y Fondos Del Original.
+// M8AX - Las 50 Pantallas De Mi Firmware, En PC
+// screens_blk0.cpp 0-9, screens_blk1.cpp 10-19, screens_blk2.cpp 20-29,
+// screens_blk3.cpp 30-39, screens_blk4.cpp 40-49. Como En La CYD, Sin Inventar Nada.
 #include "screens_common.hpp"
 
 namespace m8ax
 {
 
-    // Nombres Exactos De WEB_PANT[] Del Firmware, Selector Web Incluido
     static const char *NAMES[SCREEN_COUNT] = {
         "Minero - Pantalla Principal: Hashrate, Pool Y Datos De Minado",
         "Precio BTC - Precio En Grande, Altura De Bloque, Hashrate Y Fecha",
@@ -100,4 +97,4 @@ namespace m8ax
         ctx.gfx.clear(palette::BLACK);
     }
 
-} // Fin De Namespace M8ax
+}

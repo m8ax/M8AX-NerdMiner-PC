@@ -1,4 +1,5 @@
 #include "gfx.hpp"
+#include <unordered_map>
 
 namespace m8ax
 {
@@ -45,9 +46,8 @@ namespace m8ax
         bits_ = nullptr;
     }
 
-    // Segoe UI Bold: A 8-16 px Se Lee Mucho Mejor Que Consolas Y Es Mas Estrecha, Asi Que Lo Que Cabia
-    // Sigue Cabiendo. ANTIALIASED_QUALITY Es Antialiasing En Grises, Lo Correcto Sobre Fondo Transparente:
-    // ClearType Necesita Un Fondo Opaco Conocido Y Aqui El Fondo Es La Imagen De Cada Pantalla.
+    // Segoe UI Bold Se Lee Mejor A 8-16 px Y Es Mas Estrecha. Antialiasing En
+    // Grises, Que ClearType Necesita Fondo Opaco Y Detras Va La Imagen.
     static HFONT makeFont(int pxSize)
     {
         return CreateFontA(-pxSize, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
@@ -79,16 +79,36 @@ namespace m8ax
     {
         if (s.empty())
             return L"";
+        // Cacheo La Conversion: Las Etiquetas Son Siempre Las Mismas. Con Tope, Que
+        // Los Textos Con Numeros Cambian Y No Quiero Que Crezca Sin Fin.
+        static std::unordered_map<std::string, std::wstring> cache;
+        auto it = cache.find(s);
+        if (it != cache.end())
+            return it->second;
         int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
         std::wstring w(size_t(n), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), &w[0], n);
+        if (cache.size() >= 512)
+            cache.clear();
+        cache.emplace(s, w);
         return w;
+    }
+
+    static const std::string &tituloCacheado(const std::string &s)
+    {
+        static std::unordered_map<std::string, std::string> cache;
+        auto it = cache.find(s);
+        if (it != cache.end())
+            return it->second;
+        if (cache.size() >= 512)
+            cache.clear();
+        return cache.emplace(s, tituloM8AX(s)).first->second;
     }
 
     int Gfx::textWidth(const std::string &s, int size)
     {
         HFONT old = (HFONT)SelectObject(memDc_, fontFor(size));
-        std::wstring w = utf8ToWide(tituloM8AX(s));
+        std::wstring w = utf8ToWide(tituloCacheado(s));
         SIZE sz{};
         GetTextExtentPoint32W(memDc_, w.c_str(), int(w.size()), &sz);
         SelectObject(memDc_, old);
@@ -99,11 +119,10 @@ namespace m8ax
     {
         if (s0.empty())
             return;
-        const std::string s = tituloM8AX(s0); // Tipo Titulo En Todo, Menos Cripto Y Codigos
+        const std::string &s = tituloCacheado(s0); // Tipo Titulo En Todo, Menos Cripto Y Codigos
         if (overlayOn_)
         {
-            // Se Encola Con Su Ancla Y Su Alineacion; El Ancho Exacto Se Mide Al Dibujar, Ya A Tamano De
-            // Ventana ( flushTextOverlay ).
+            // Lo Encolo Y Mido El Ancho Al Dibujar, Ya A Tamano De Ventana.
             if (textQueue_.size() < 8192)
                 textQueue_.push_back(TextCmd{x, y, size, align, c, s});
             return;
@@ -116,8 +135,7 @@ namespace m8ax
         GetTextExtentPoint32W(memDc_, w.c_str(), int(w.size()), &sz);
         if (align != 0)
             x = (align == 1) ? x - sz.cx / 2 : x - sz.cx;
-        // Letra Pintada En El Framebuffer: Esa Zona Ya No Es Fondo Intacto,
-        // Que La Capa De Alta Resolucion No La Tape Al Presentar.
+        // Esa Zona Ya No Es Fondo Intacto, Que La Capa Grande No La Tape.
         markDrawnRect(x, y, sz.cx, size);
         TextOutW(memDc_, x, y, w.c_str(), int(w.size()));
         SelectObject(memDc_, old);
@@ -163,4 +181,4 @@ namespace m8ax
         textQueue_.clear();
     }
 
-} // Fin De Namespace M8ax
+}

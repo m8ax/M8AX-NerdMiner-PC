@@ -43,25 +43,40 @@ if(MSVC)
   # /RTC1 ( Comprobaciones En Ejecucion ) Y /O2 Con /RTC1 Es El Error
   # D8016 Que Impedia Compilar En Debug Desde VS Code. Debug Tiene Que
   # Compilar Tambien, No Vale Decir "Usa Release".
-  # Nada De /Ob, /Oi Ni /GL A Mano: Van Dentro De /O2 Y En Debug Darian
+  # Nada De /Ob Ni /Oi A Mano: Van Dentro De /O2 Y En Debug Darian
   # El Mismo Choque. MinSizeRel Ya Trae Su /O1 De Serie.
+  # En Release Ademas /GL Con /LTCG: Al Enlazar Ve Todos Mis Ficheros
+  # Juntos Y Exprime Un Poco Mas El Bucle De Minar. /Gw Y /Gy Para Tirar
+  # Lo Que No Uso. Solo En Release, Que En Debug Choca Con /RTC1 Como
+  # /O2. Tarda Un Poco Mas En Enlazar Y Ya Esta.
+  # Ojo Con /GL Y Mis Motores: Cada Uno Solo Se Llama Si CPUID Dice Que
+  # La CPU Lo Tiene, Y Van Marcados Para Que No Se Metan En Codigo
+  # Normal. Si No, Una Instruccion AVX2 Se Cuela Y Una CPU Vieja Se
+  # Cae. Nada De /arch:AVX2 Para Todo, Que Mi exe Tiene Que Arrancar En
+  # Cualquier PC Y Elegir Motor El Solo.
   # strcpy/fopen De Toda La Vida, Como En Mi Firmware: Fuera El Aviso
   # C4996, Que No Voy A Reescribir Medio Codigo Por Eso.
   target_compile_definitions(M8AX-NerdMiner-PC PRIVATE
     _CRT_SECURE_NO_WARNINGS)
   target_compile_options(M8AX-NerdMiner-PC PRIVATE
     $<$<CONFIG:Release>:/O2>
+    $<$<CONFIG:Release>:/GL>
+    $<$<CONFIG:Release>:/Gw>
+    $<$<CONFIG:Release>:/Gy>
     $<$<CONFIG:RelWithDebInfo>:/O2>
     /W3 /utf-8)
-  # Runtime Estatico: El .exe Corre Sin DLLs De Visual C++. En Debug El
-  # Runtime De Depuracion ( /MTd ), Que Mezclarlo Con /RTC1 Es Lo Suyo.
+  target_link_options(M8AX-NerdMiner-PC PRIVATE
+    $<$<CONFIG:Release>:/LTCG>
+    $<$<CONFIG:Release>:/OPT:REF>
+    $<$<CONFIG:Release>:/OPT:ICF>)
+  # Runtime Estatico, Que Mi .exe Tiene Que Correr Sin DLLs De Visual
+  # C++. En Debug El De Depuracion ( /MTd ), Que Con /RTC1 Es El Que Va.
   set_property(TARGET M8AX-NerdMiner-PC PROPERTY
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  # Los Intrinsecos AVX2 Y SHA-NI En MSVC Necesitan /arch:AVX2 En Su
-  # Fichero O No Compilan. Solo En Esos Dos Ficheros, Que Solo Se Llaman
-  # Tras Comprobar CPUID: El Resto Del exe Sigue Valiendo Para Cualquier
-  # CPU. En x86 Tambien, Que El Atom Usa El Motor SSE2 Y Estos No Se
-  # Ejecutan Si La CPU No Los Tiene.
+  # Mis Ficheros AVX2 Y SHA-NI Necesitan /arch:AVX2 O MSVC No Los
+  # Compila. Solo Esos Dos, Que Solo Se Llaman Si CPUID Dice Que La CPU
+  # Puede. El Resto Del exe Vale Para Cualquier CPU. En x86 Tambien, Que
+  # El Atom Usa Mi Motor SSE2 Y Estos Ni Se Ejecutan Si No Los Tiene.
   set_source_files_properties(src/engines_avx2.cpp src/engines_shani.cpp
     PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 else()
@@ -81,10 +96,9 @@ if(WIN32)
   target_link_libraries(M8AX-NerdMiner-PC PRIVATE iphlpapi)
 endif()
 
-# Motores SHA-256 De Bajo Nivel: Cada Fichero Con Sus Instrucciones.
-# Solo Se Llaman Tras Comprobar CPUID, Asi El .exe Arranca En Cualquier CPU
-# (Atom N270 De 32 Bits Incluido: Usara SSE2 x4). En MSVC Los Intrinsecos
-# AVX2/SHA No Necesitan Flag De Arquitectura.
+# Mis Motores SHA-256, Cada Fichero Con Sus Instrucciones. Solo Se
+# Llaman Si CPUID Dice Que La CPU Puede, Asi Mi .exe Arranca En
+# Cualquier PC ( El Atom N270 De 32 Bits Tambien: Ese Usa SSE2 x4 ).
 # Ojo: Cruzando A Mano Sin Toolchain File, CMAKE_SYSTEM_PROCESSOR Sale
 # Vacio Y Los Flags SIMD No Se Aplicaban ( Error Al Compilar AVX2/SHA-NI
 # Sin Su Target ). Vacio Tambien Cuenta Como x86 Aqui; En ARM El

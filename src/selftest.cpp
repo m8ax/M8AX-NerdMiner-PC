@@ -1,4 +1,4 @@
-// M8AX - Autoprueba: SHA-256, Doble SHA, Dificultad Y Formatos. Si Esto Pasa, Lo Gordo Esta Bien.
+// M8AX - Autoprueba: SHA-256, Doble SHA, Dificultad Y Formatos. Si Esto Falla, Algo Gordo He Roto.
 #include "sha256.hpp"
 #include "miner.hpp"
 #include "telegram.hpp"
@@ -56,8 +56,7 @@ namespace m8ax
               toHex(out, 32) == "248d6a61d20638b8e5c026930c3e6039"
                                 "a33ce45964ff2167f6ecedd419db06c1");
 
-        // Bloque Genesis De Bitcoin: Doble SHA De Su Cabecera Con El Nonce Conocido. Cabecera Genesis ( 80
-        // Bytes ) En Orden De Red.
+        // Bloque Genesis: Cabecera De 80 Bytes En Orden De Red.
         static const uint8_t genesis[80] = {
             0x01, 0x00, 0x00, 0x00,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -73,7 +72,6 @@ namespace m8ax
         check("Doble SHA cabecera genesis (midstate)",
               toHex(reversed, 32) ==
                   "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
-        // La Dificultad Del Hash Genesis Es De Unos 2537: Tiene Mas Ceros Que El Target De Diff 1.
         check("Dificultad del hash genesis ~= 2537",
               hashDifficulty(out) > 2500.0L && hashDifficulty(out) < 2580.0L);
         check("Genesis cumple dificultad 1", hashMeetsDifficulty(out, 1.0));
@@ -114,7 +112,7 @@ namespace m8ax
                 }
                 check(name, ok);
             }
-            // Seleccion Con Caida Segura Si La CPU No Tiene Lo Pedido
+            // Si La CPU No Tiene Lo Pedido, Uso El Motor Que Si Va
             CpuShaFeatures soloSse2{true, false, false};
             check("Auto en Atom (solo SSE2) -> SSE2 x4",
                   selectShaEngine("auto", soloSse2) == ShaEngine::Sse2x4);
@@ -127,7 +125,6 @@ namespace m8ax
                   selectShaEngine("escalar", cpu) == ShaEngine::Scalar);
         }
 
-        // Formato De Hashrate Adaptativo, Los Casos De Siempre
         check("55.12 KH/s", formatHashrate(55120) == "55.12 KH/s");
         check("999.99 KH/s", formatHashrate(999990) == "999.99 KH/s");
         check("1000 KH/s -> 1.00 MH/s", formatHashrate(1000000) == "1.00 MH/s");
@@ -140,7 +137,6 @@ namespace m8ax
                huge[2].c_str());
         check("0 H/s", formatHashrate(0) == "0.00 H/s");
 
-        // Telegram: Clamp De 5 Min A 24 H Y Formato Identico Al Firmware
         check("Telegram clamp minimo 5", clampTelegramMinutes(1) == 5);
         check("Telegram clamp maximo 1440", clampTelegramMinutes(9999) == 1440);
         check("Telegram 120 se queda", clampTelegramMinutes(120) == 120);
@@ -183,7 +179,6 @@ namespace m8ax
                   msg.find("Temp. De CPU") == std::string::npos);
             printf("       mensaje Telegram: %zu caracteres\n", msg.size());
         }
-        // Fondo En Alta Resolucion: La Imagen Original Pre-Escalada x4
         if (loadEmbeddedImages())
         {
             const HiResImage *hi = hiResImage(Img::Miner);
@@ -193,7 +188,7 @@ namespace m8ax
             check("Fondo x4 sale de cache", hi && hi == hi2);
             const HiResImage *bot = hiResImage(Img::BottomPool);
             check("Barra x4 1280x280", bot && bot->w == 1280 && bot->h == 280);
-            // Que No Sea Un Color Plano: La Imagen De Verdad Tiene Detalle
+            // Si Sale Un Color Plano, La Imagen No Se Ha Cargado Bien
             bool detalle = false;
             if (hi)
                 for (size_t i = 1; i < hi->px.size(); i += 997)
@@ -208,7 +203,6 @@ namespace m8ax
         {
             printf("       sin blob de imagenes, fondo x4 no probado\n");
         }
-        // SD En Disco: Estructura Y Append Como El Firmware
         {
             std::filesystem::path tmp = std::filesystem::temp_directory_path() / "m8ax_sd_test";
             std::filesystem::remove_all(tmp);
@@ -224,7 +218,6 @@ namespace m8ax
             std::filesystem::remove_all(tmp);
         }
 
-        // LEDs Virtuales RGB Como La CYD, Con El Reloj Inyectado
         {
             auto reloj = [](int64_t ms, int hora, int wday, int mes, int dia)
             {
@@ -238,7 +231,6 @@ namespace m8ax
                 c.epochSec = 1765714500; // Minuto 15: Sin Pulso
                 return c;
             };
-            // HR Mayor De 900 KH/s: R, G Y B De Uno En Uno ( Dia, Entre Semana )
             {
                 LedController led;
                 LedOutput o1 = led.tick(reloj(0, 12, 2, 6, 15), 2000000, 0, 0, false, false);
@@ -248,7 +240,6 @@ namespace m8ax
                       o1.r == 255 && o1.g == 0 && o1.b == 0 &&
                           o2.g == 255 && o2.r == 0 && o3.b == 255 && o3.g == 0);
             }
-            // 0 < HR <= 900: Azul Fijo, Rojo Y Verde Parpadean A La Vez
             {
                 LedController led;
                 LedOutput o1 = led.tick(reloj(0, 12, 2, 6, 15), 500000, 0, 0, false, false);
@@ -257,7 +248,6 @@ namespace m8ax
                       o1.b == 255 && o1.r == 255 && o1.g == 255 &&
                           o2.b == 255 && o2.r == 0 && o2.g == 0);
             }
-            // HR = 0: Azul Fijo, Rojo Parpadea Y Verde Apagado
             {
                 LedController led;
                 LedOutput o1 = led.tick(reloj(0, 12, 2, 6, 15), 0, 0, 0, false, false);
@@ -266,13 +256,11 @@ namespace m8ax
                       o1.b == 255 && o1.r == 255 && o1.g == 0 &&
                           o2.b == 255 && o2.r == 0 && o2.g == 0);
             }
-            // De Noche, Brillo Tenue: 15
             {
                 LedController led;
                 LedOutput o = led.tick(reloj(0, 23, 2, 6, 15), 2000000, 0, 0, false, false);
                 check("LED noche brillo 15", o.r == LED_BRILLO_NOCHE);
             }
-            // Fin De Semana: Cambio A Los 500 ms ( Entre Semana No )
             {
                 LedController finde, semana;
                 finde.tick(reloj(0, 12, 6, 6, 14), 2000000, 0, 0, false, false);
@@ -296,8 +284,7 @@ namespace m8ax
                 check("LED 10/03 fiesta a tope, 11/03 normal tenue",
                       tope && o.b == LED_BRILLO_NOCHE);
             }
-            // Fiesta De Bloque: Si Valids Sube, 12 H Al Azar Y "Pi Pi Pi" Como El Firmware, Repetido
-            // Cada 30 s Hasta Hacer Clic. Al Arrancar No.
+            // Fiesta De Bloque Solo Si Valids Sube Con El Programa Abierto.
             {
                 LedController led;
                 LedOutput o0 = led.tick(reloj(0, 12, 2, 6, 15), 2000000, 5, 0, false, false);
@@ -321,21 +308,19 @@ namespace m8ax
                           o2.beepMs == PITIDO_BLOQUE_MS && o4.beepMs == 0);
                 (void)o3;
             }
-            // Posiciones Del Cuarto Repaso ( Numeracion De Las Pantallas = Interna + 1 )
+            // Las Posiciones De Los LEDs Que Quiero ( Numeracion De Las Pantallas = Interna + 1 )
             {
                 auto eq = [](int s, int x, int y)
                 {
                     LedPos p = ledPosicion(s);
                     return p.x == x && p.y == y;
                 };
-                // Septimo Repaso: 2 px Mas Abajo En General. La Fila Inferior ( P21, Y=161 ) Se Queda Donde
-                // Esta, Para No Pisar Los Precios.
+                // 2 px Mas Abajo, Menos La Fila Inferior, Que Pisa Los Precios.
                 check("LED posiciones P1/P18/P21/P42-45 (2px abajo)",
                       eq(0, 205, 115) && eq(17, 216, 6) && eq(20, 160, 161) &&
                           eq(41, 234, 12) && eq(42, 234, 12) && eq(43, 234, 12) &&
                           eq(44, 234, 12));
             }
-            // RAM Libre Y Total Del PC ( Pantalla 1 ): Valores Con Sentido
             {
                 uint64_t libre = leerRamLibreMB(), total = leerRamTotalMB();
                 check("RAM libre/total MB", libre > 0 && total >= libre);
@@ -345,8 +330,8 @@ namespace m8ax
                 LedController led;
                 LedClock c = reloj(0, 12, 2, 6, 15);
                 c.minute = 0;
-                c.epochSec = 1765713600;                            // En Punto
-                LedOutput o1 = led.tick(c, 0, 0, 22, false, false); // En Un Juego Tambien
+                c.epochSec = 1765713600; // En Punto
+                LedOutput o1 = led.tick(c, 0, 0, 22, false, false);
                 c.nowMs = 70;
                 LedOutput o2 = led.tick(c, 0, 0, 22, false, false);
                 c.nowMs = 180;
@@ -368,12 +353,12 @@ namespace m8ax
                 LedOutput o3 = led.tick(c, 0, 0, 0, false, false);
                 check("LED pulso y media piiii",
                       o1.r == 255 && o1.beepMs == PITIDO_LARGO_MS &&
-                          o2.r == 255 && o3.beepMs == 0); // A Los 400 ms Se Acaba El Pulso
+                          o2.r == 255 && o3.beepMs == 0);
             }
             // El Apagado De La Web Manda Sobre Todo, Pero El Pitido Sigue
             {
                 LedController led;
-                LedClock c = reloj(0, 12, 2, 3, 10); // Cumpleanos Y Todo
+                LedClock c = reloj(0, 12, 2, 3, 10);
                 LedOutput o = led.tick(c, 2000000, 0, 0, true, false);
                 LedClock c2 = reloj(1000, 12, 2, 6, 15);
                 c2.minute = 0;
@@ -384,8 +369,7 @@ namespace m8ax
                       o.r == 0 && o.g == 0 && o.b == 0 &&
                           o2.r == 0 && o2.beepMs == PITIDO_CORTO_MS);
             }
-            // Pantallas Normales, Las Que Llaman A manejandoLeds En El Firmware: QR 45 Y Gracias 46 Si;
-            // Halving 4, ECG 7, Banner 18, Primos 19 Y SOS 49 No, Que Llevan Destellos Propios.
+            // Normales Las Que Llaman A manejandoLeds. Halving, ECG, Banner, Primos Y SOS No.
             check("LED pantallas normales como el firmware",
                   ledPantallaNormal(0) && ledPantallaNormal(6) &&
                       ledPantallaNormal(17) && ledPantallaNormal(40) &&
@@ -394,20 +378,18 @@ namespace m8ax
                       !ledPantallaNormal(4) && !ledPantallaNormal(7) &&
                       !ledPantallaNormal(18) && !ledPantallaNormal(19) &&
                       !ledPantallaNormal(49));
-            // Pantalla De Juego: Lo Que Escribe El Juego Va A Tope Aunque Sea De Noche ( En La Placa Es
-            // digitalWrite, Sin Brillo De Noche ).
+            // En Juego Va A Tope Aunque Sea De Noche, Como digitalWrite En La Placa.
             {
                 LedController led;
-                led.tick(reloj(0, 23, 2, 6, 15), 0, 0, 22, false, false); // Al Entrar
-                gameLedFlash(true, false, false, 15);                     // Tetris: Pieza Que Baja, Rojo
+                led.tick(reloj(0, 23, 2, 6, 15), 0, 0, 22, false, false);
+                gameLedFlash(true, false, false, 15); // Tetris: Pieza Que Baja, Rojo
                 LedOutput o = led.tick(reloj(80, 23, 2, 6, 15), 0, 0, 22, false, false);
                 check("LED juego destellos a tope de noche", o.r == 255);
                 gameLedOff();
             }
         }
 
-        // Puerto Web De config.ini: El Que Se Configura Es El Que Sale En Pantalla ( Mensaje IP:puerto ) Y
-        // El Que Abre El Servidor
+        // El Puerto De config.ini Es El Que Sale En Pantalla Y Abre El Servidor.
         {
             std::string ruta = "m8ax-selftest-config.ini";
             {
@@ -446,8 +428,7 @@ namespace m8ax
             }
         }
 
-        // Romanos En Mayusculas Siempre ( III, No Iii ) Y Lugar Fijo De config.ini Como El WX_LAT_FIJA Del
-        // Firmware
+        // Romanos Siempre En Mayusculas Y Lugar Fijo De config.ini.
         {
             check("Titulo romanos III/II en mayusculas",
                   tituloM8AX("... DATOS NERD III ...") == "... Datos Nerd III ..." &&
@@ -466,8 +447,8 @@ namespace m8ax
                       cfg.ciudadFija == "Mi Pueblo");
         }
 
-        // Orden De Nombres Del Subscribe: Primero El Nombre Original Largo ( Con BARRA ) En Cualquier Pool;
-        // Si No Entra, Un Unico Reintento Por Ciclo Con NerdMinerV2/<Version>.
+        // Subscribe: Primero El Nombre Largo, Si No Entra Un Reintento Con
+        // NerdMinerV2/<Version>.
         {
             const std::vector<std::string> uas = subscribeUserAgents();
             check("Nombre subscribe primero el original con BARRA",
@@ -477,7 +458,6 @@ namespace m8ax
                   uas.size() == 2 && uas[1] == "NerdMinerV2/V10.03.77");
         }
 
-        // Subscribe: Variantes De Respuesta De Pool, Bitronics Y Otras
         {
             SubscribeResult sub;
             std::string err;
@@ -513,13 +493,13 @@ namespace m8ax
                       "{\"id\":1,\"result\":null,\"error\":[20,\"UA no admitido\",null]}",
                       sub, err) &&
                       err.find("UA no admitido") != std::string::npos);
-            // Una Notificacion Entrelazada No Es La Respuesta Al Subscribe
+            // Si Llega Una Notificacion En Medio, Esa No Es La Respuesta Al Subscribe
             check("Notify no se confunde con subscribe",
                   !parseSubscribeResponse(
                       "{\"params\":[0.001],\"id\":null,"
                       "\"method\":\"mining.set_difficulty\"}",
                       sub, err));
-            // Id De Respuesta Flexible, Y El Id Null Se Descarta
+            // El Id De Respuesta Puede Venir Como Venga, Y El Id Null Lo Descarto
             int rid = 0;
             check("Id respuesta cadena y null",
                   parseStratumResponseId("{\"result\":true,\"id\":\"7\"}", rid, err) &&
@@ -538,7 +518,6 @@ namespace m8ax
                       nj.versionHex == "20000000" && nj.cleanJobs);
         }
 
-        // Octavo Repaso: LEDs De Juegos Exactos, Bloque, Cumpleanos Y Navidad
         {
             LedController lc;
             LedClock c;
@@ -550,11 +529,11 @@ namespace m8ax
             c.month = 6;
             c.mday = 15;
             // En Un Juego ( 24, Galaxian ) Manda Lo Que Escribe El Juego
-            lc.tick(c, 24e6, 0, 24, false, false); // Al Entrar En La Pantalla
+            lc.tick(c, 24e6, 0, 24, false, false);
             gameLedFlash(false, true, false, 110); // Matar Un Alien: Verde
             LedOutput o = lc.tick(c, 24e6, 0, 24, false, false);
             check("LED juego: verde al matar (Galaxian)", o.g == 255 && o.r == 0 && o.b == 0);
-            // Sin Escritura Del Juego No Hay Destello Generico
+            // Si El Juego No Escribe Nada, No Me Inventes Un Destello
             gameLedOff();
             o = lc.tick(c, 24e6, 0, 24, false, false);
             check("LED juego: sin destello generico", o.r == 0 && o.g == 0 && o.b == 0);
@@ -660,7 +639,7 @@ namespace m8ax
         return 0;
     }
 
-} // Fin De Namespace M8ax
+}
 
 #ifdef SELFTEST_STANDALONE
 int main(int argc, char **argv)
