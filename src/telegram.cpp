@@ -48,28 +48,41 @@ namespace m8ax
         return r;
     }
 
+    // Como Mi factorize() Del Firmware: "5 * 19", Exponentes "2e3" Y
+    // "( PRIMO )" Si Es Primo. Antes Aqui Salia Con x Y Repetido.
     std::string factorizeText(uint32_t n)
     {
         if (n < 2)
-            return std::to_string(n);
+            return std::to_string(n) + " ( SIN FACTORES )";
         std::string r;
         uint32_t x = n;
+        int factores = 0;
         for (uint32_t p = 2; uint64_t(p) * p <= x; p += (p == 2 ? 1 : 2))
         {
+            if (x % p != 0)
+                continue;
+            int e = 0;
             while (x % p == 0)
             {
-                if (!r.empty())
-                    r += " x ";
-                r += std::to_string(p);
                 x /= p;
+                e++;
             }
+            if (!r.empty())
+                r += " * ";
+            r += std::to_string(p);
+            if (e > 1)
+                r += "e" + std::to_string(e);
+            factores++;
         }
         if (x > 1)
         {
             if (!r.empty())
-                r += " x ";
+                r += " * ";
             r += std::to_string(x);
+            factores++;
         }
+        if (factores == 1 && x == n)
+            r += " ( PRIMO )";
         return r;
     }
 
@@ -92,16 +105,58 @@ namespace m8ax
         return std::atoi(b);
     }
 
-    // Luna Iluminada En % Con La Aproximacion Sinodica De Siempre, Como En Mi Firmware
     static std::string lunaTexto(int64_t epoch)
     {
-        const double synodic = 29.530588853;
-        double age = std::fmod((epoch / 86400.0) - 10962.0, synodic); // Luna Nueva Del 2000-01-06
-        if (age < 0)
-            age += synodic;
-        double pct = (1.0 - std::cos(2.0 * 3.14159265358979 * age / synodic)) / 2.0 * 100.0;
         char b[32];
-        snprintf(b, sizeof b, "Luna Ilu. Al - %.3f%%", pct);
+        snprintf(b, sizeof b, "Luna Ilu. Al - %.3f%%",
+                 lunaPorcentajeExacto(epoch));
+        return b;
+    }
+
+    // Como Mi quitarAcentos() Del Firmware: La Ciudad Sin Acentos.
+    static std::string quitarAcentos(std::string s)
+    {
+        static const char *de[] = {"\xC3\xA1", "\xC3\xA9", "\xC3\xAD", "\xC3\xB3",
+                                   "\xC3\xBA", "\xC3\x81", "\xC3\x89", "\xC3\x8D",
+                                   "\xC3\x93", "\xC3\x9A", "\xC3\xB1", "\xC3\x91"};
+        static const char *a[] = {"a", "e", "i", "o", "u", "A", "E", "I", "O", "U", "n", "N"};
+        for (int i = 0; i < 12; i++)
+        {
+            size_t p = 0;
+            while ((p = s.find(de[i], p)) != std::string::npos)
+            {
+                s.replace(p, 2, a[i]);
+                p++;
+            }
+        }
+        return s;
+    }
+
+    // "Hace" Desde Que Compile, Como Mi convertirTiempo() Del Firmware.
+    static std::string haceTexto(int64_t nowEpoch)
+    {
+        static const char *meses[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        std::tm tm{};
+        char mes[4] = {0};
+        int dia = 1, anio = 2026, hh = 0, mm = 0, ss = 0;
+        std::sscanf(__DATE__, "%3s %d %d", mes, &dia, &anio);
+        std::sscanf(__TIME__, "%d:%d:%d", &hh, &mm, &ss);
+        tm.tm_mday = dia;
+        tm.tm_year = anio - 1900;
+        tm.tm_hour = hh;
+        tm.tm_min = mm;
+        tm.tm_sec = ss;
+        tm.tm_isdst = -1;
+        for (int i = 0; i < 12; i++)
+            if (std::string(mes) == meses[i])
+                tm.tm_mon = i;
+        int64_t compila = int64_t(std::mktime(&tm));
+        int64_t seg = nowEpoch > compila ? nowEpoch - compila : 0;
+        char b[48];
+        snprintf(b, sizeof b, "%02lldd %02lldh %02lldm %02llds",
+                 (long long)(seg / 86400), (long long)((seg / 3600) % 24),
+                 (long long)((seg / 60) % 60), (long long)(seg % 60));
         return b;
     }
 
@@ -316,10 +371,13 @@ namespace m8ax
                               ? romanNumerals(d.messageNumber)
                               : std::to_string(d.messageNumber);
         s += "Mensaje Número - " + num + " | F.C.FW - " + __DATE__ + " A Las " +
-             __TIME__ + "\n";
-        s += d.city;
-        if (!d.temperatureText.empty())
-            s += ", " + d.temperatureText;
+             __TIME__ + " | Hace - " + haceTexto(d.nowEpoch) + "\n";
+        // Sin Ciudad O Sin Temperatura, Como Mi Firmware: Las Dos Cosas
+        // De Reserva, No Una Si Y Otra No.
+        if (d.city.empty() || d.temperatureText.empty())
+            s += "Quien Sabe Donde, xxC";
+        else
+            s += quitarAcentos(d.city) + ", " + d.temperatureText;
         if (!d.sunriseSunset.empty())
             s += " | " + d.sunriseSunset;
         s += " | UTC " + std::string(d.utcOffsetHours >= 0 ? "+" : "") +

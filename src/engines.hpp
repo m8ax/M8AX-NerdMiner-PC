@@ -37,4 +37,12 @@ namespace m8ax
     void hashHeaderNonces(ShaEngine e, const MinerJobCore &core,
                           const uint32_t *nonces, int count, uint8_t out[][32]);
 
+    // Escaneo Para Minar: Solo Devuelvo Los Que Cumplen El Umbral ( Top64
+    // Del Hash <= Threshold ), Con Su Indice Y Su Hash Entero. Los Demas
+    // Los Corto En La Ronda 60 Del Segundo Hash, Que Ahi Ya Se Sabe La
+    // Palabra Alta Y Casi Ninguno Pasa. CandIdx Y CandHash, Sitio Para Count.
+    int scanHeaderNonces(ShaEngine e, const MinerJobCore &core,
+                         const uint32_t *nonces, int count, uint64_t threshold,
+                         int *candIdx, uint8_t candHash[][32]);
+
 }

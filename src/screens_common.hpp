@@ -75,14 +75,16 @@ namespace m8ax
             c.gfx.fillRect(0, 0, FB_W, 22, palette::NAVY);
             c.gfx.text(6, 3, "M8AX", 15, palette::YELLOW);
             c.gfx.text(58, 4, title, 13, accent);
-            c.gfx.text(FB_W - 6, 4, timeStr(), 13, palette::WHITE, 2);
+            // La Hora A La Izquierda De Los LEDs, Que Van Arriba A La
+            // Derecha Del Todo Y Me La Pisaban.
+            c.gfx.text(272, 2, timeStr(), 13, palette::WHITE, 2);
         }
         static inline void footer(ScreenContext &c)
         {
             c.gfx.fillRect(0, FB_H - 16, FB_W, 16, palette::NAVY);
             char b[96];
-            snprintf(b, sizeof b, "%d/%d  %s  Shares %llu/%llu  %s",
-                     c.screenIndex + 1, SCREEN_COUNT,
+            // Sin El Numero De Pantalla, Que No Lo Pongo En Ninguna.
+            snprintf(b, sizeof b, "%s  Shares %llu/%llu  %s",
                      formatHashrate(c.stats.hashrate.load()).c_str(),
                      (unsigned long long)c.stats.sharesAccepted.load(),
                      (unsigned long long)c.stats.sharesRejected.load(),

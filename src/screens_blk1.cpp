@@ -5,6 +5,7 @@
 // Todo Cada Frame; Lo Que En La CYD Se Repintaba De Vez En Cuando Va En
 // Static ( Noticias, Frase, Calendario, Banner, Primos, Tendencia ).
 #include "screens_common.hpp"
+#include "telegram.hpp"
 #include <algorithm>
 #include <cstdarg>
 #include <climits>
@@ -182,28 +183,11 @@ namespace m8ax
             if (w - llena > 0)
                 c.gfx.fillRect(x + llena, y, w - llena, h, c565(pista));
         }
-        // % Iluminado De La Luna. Mi Firmware Usa Meeus Completo ( 60 Terminos );
-        // Aqui Longitud Media + Terminos Principales. El Dibujo Sale Igual Y El %
-        // Casi. El 3er Decimal Puede Variar.
+        // % Iluminado De La Luna, El Exacto De Mi Firmware. El Mismo
+        // Numero Que En Telegram Y Que En La Pantalla De Astronomia.
         double lunaPorcentaje()
         {
-            double jd = double(std::time(nullptr)) / 86400.0 + 2440587.5;
-            double T = (jd - 2451545.0) / 36525.0;
-            const double D2R = 3.141592653589793 / 180.0;
-            auto norm = [](double a)
-            { a = std::fmod(a, 360.0); return a < 0 ? a + 360 : a; };
-            double Lp = norm(218.3164477 + 481267.88123421 * T);
-            double D = norm(297.8501921 + 445267.1114034 * T) * D2R;
-            double M = norm(357.5291092 + 35999.0502909 * T) * D2R;
-            double Mp = norm(134.9633964 + 477198.8675055 * T) * D2R;
-            double F = norm(93.2720950 + 483202.0175233 * T) * D2R;
-            double lonLuna = Lp + 6.289 * std::sin(Mp) + 1.274 * std::sin(2 * D - Mp) +
-                             0.658 * std::sin(2 * D) + 0.214 * std::sin(2 * Mp) -
-                             0.186 * std::sin(M) - 0.114 * std::sin(2 * F);
-            double L0 = norm(280.46646 + 36000.76983 * T);
-            double lonSol = L0 + 1.915 * std::sin(M) + 0.020 * std::sin(2 * M);
-            double dl = norm(lonLuna - lonSol) * D2R; // Elongacion: 0 Luna Nueva, 180 Llena
-            return (1.0 - std::cos(dl)) / 2.0 * 100.0;
+            return lunaPorcentajeExacto(int64_t(std::time(nullptr)));
         }
         // Factorize() De Mi Firmware ( MegaNerd ), A Factorizar Se Ha Dicho
         std::string factorize(uint32_t number)

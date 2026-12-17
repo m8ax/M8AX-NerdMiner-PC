@@ -87,5 +87,4 @@ namespace m8ax
         std::string geoCity_, geoPublicIp_;
         int geoUtcOffset_ = 999;
     };
-
 }

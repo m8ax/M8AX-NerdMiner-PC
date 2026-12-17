@@ -1,4 +1,4 @@
-// M8AX - Las 50 Pantallas De La CYD, Version PC
+// M8AX - Las 50 Pantallas De La CYD, Version PC, Y La Exclusiva PC Tras El Cine
 #pragma once
 #include "gfx.hpp"
 #include "miner.hpp"
@@ -34,13 +34,18 @@ namespace m8ax
         AppState *state = nullptr;
     };
 
-    constexpr int SCREEN_COUNT = 50;
+    constexpr int SCREEN_COUNT = 51;          // 50 De La CYD + 1 Exclusiva PC
+    constexpr int PANTALLA_SIMULACIONES = 48; // Tras El Cine MSX ( 47 )
+    // Al Entrar En Las Simulaciones Empiezan De Cero Y El Automatico
+    // No Pasa Hasta Que Acaban Todas.
+    void reiniciaSimulaciones(double timeSec);
+    bool simulacionesAcabadas(double timeSec, double hashrateHs);
     const char *screenName(int index);
     void drawScreen(ScreenContext &ctx);
     bool drawBlk0(ScreenContext &ctx); // Pantallas 0-9   ( screens_blk0.cpp )
     bool drawBlk1(ScreenContext &ctx); // Pantallas 10-19 ( screens_blk1.cpp )
     bool drawBlk2(ScreenContext &ctx); // Pantallas 20-29 ( screens_blk2.cpp )
     bool drawBlk3(ScreenContext &ctx); // Pantallas 30-39 ( screens_blk3.cpp )
-    bool drawBlk4(ScreenContext &ctx); // Pantallas 40-49 ( screens_blk4.cpp )
+    bool drawBlk4(ScreenContext &ctx); // Pantallas 40-50 ( screens_blk4.cpp )
 
 }

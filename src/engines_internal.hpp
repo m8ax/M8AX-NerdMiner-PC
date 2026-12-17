@@ -45,9 +45,32 @@ namespace m8ax
         M8AX_MOTOR_SUELTO void hashAvx2x16(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
         M8AX_MOTOR_SUELTO void hashShaNi(const MinerJobCore &core, uint32_t nonce, uint8_t out[32]);
         M8AX_MOTOR_SUELTO void hashShaNi2(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO void hashShaNi8(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
         M8AX_MOTOR_SUELTO void hashShaNi4(const MinerJobCore &core, const uint32_t *nonces, uint8_t out[][32]);
+        M8AX_MOTOR_SUELTO int scanSse2(const MinerJobCore &core, const uint32_t *nonces, int count,
+                                       uint64_t threshold, int *candIdx, uint8_t candHash[][32]);
+        M8AX_MOTOR_SUELTO int scanAvx2(const MinerJobCore &core, const uint32_t *nonces, int count,
+                                       uint64_t threshold, int *candIdx, uint8_t candHash[][32]);
+        M8AX_MOTOR_SUELTO int scanShaNi(const MinerJobCore &core, const uint32_t *nonces, int count,
+                                        uint64_t threshold, int *candIdx, uint8_t candHash[][32]);
 #undef M8AX_MOTOR_SUELTO
 #endif
+        int scanScalar(const MinerJobCore &core, const uint32_t *nonces, int count,
+                       uint64_t threshold, int *candIdx, uint8_t candHash[][32]);
+        // Bytes Altos Que Tienen Que Ser Cero Para Pasar El Umbral, Como
+        // Mascara Sobre La Palabra Alta Del Hash ( Hash[31] Es Su Byte Bajo ).
+        static inline uint32_t mascaraAlta(uint64_t threshold)
+        {
+            if (threshold < (1ULL << 32))
+                return 0xFFFFFFFFu;
+            if (threshold < (1ULL << 40))
+                return 0x00FFFFFFu;
+            if (threshold < (1ULL << 48))
+                return 0x0000FFFFu;
+            if (threshold < (1ULL << 56))
+                return 0x000000FFu;
+            return 0;
+        }
 
     }
 }

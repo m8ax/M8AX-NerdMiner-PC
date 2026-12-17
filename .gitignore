@@ -1,5 +1,6 @@
 build/
 build32/
+Builds_x32_x64/
 .vscode/
 *.exe
 config.ini

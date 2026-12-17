@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "sha256.hpp"
 #include "engines.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -61,6 +62,40 @@ namespace m8ax
         }
     };
 
+    // Un Nucleo Fisico Y Sus Logicos. En CPUs Hibridas, Eficiencia
+    // Mayor Es Nucleo Fuerte ( P ) Y Menor Es Nucleo Flojo ( E ).
+    struct NucleoFisico
+    {
+        int eficiencia;
+        std::vector<int> logicos;
+    };
+    // Mi Orden Para Repartir Hilos: Primero Un Hilo En Cada Fisico,
+    // Los Fuertes Antes Que Los Flojos, Y Los Hyperthread Al Final.
+    // Un E Entero Rinde Mas Que El Segundo Hilo De Un P, Asi Que El
+    // Hyperthread No Va Antes Que Los E.
+    inline std::vector<int> ordenNucleosMineros(std::vector<NucleoFisico> fisicos)
+    {
+        std::stable_sort(fisicos.begin(), fisicos.end(),
+                         [](const NucleoFisico &a, const NucleoFisico &b)
+                         { return a.eficiencia > b.eficiencia; });
+        std::vector<int> orden;
+        for (size_t pos = 0;; pos++)
+        {
+            bool alguno = false;
+            for (const NucleoFisico &fisico : fisicos)
+            {
+                if (pos < fisico.logicos.size())
+                {
+                    orden.push_back(fisico.logicos[pos]);
+                    alguno = true;
+                }
+            }
+            if (!alguno)
+                break;
+        }
+        return orden;
+    }
+
     class StratumMiner
     {
     public:
@@ -68,6 +103,10 @@ namespace m8ax
         ~StratumMiner();
         void start();
         void stop();
+        // Al Minimizar Y Al Volver Reaplico Nucleo, Prioridad Y Que
+        // Windows No Frene Mis Hilos, Por Si Al Esconder La Ventana
+        // Me Los Trata Como Fondo Prescindible.
+        void reaplicaPrioridadMineros();
         // Mi Horario: Fuera De Horario Pauso Los Hilos Mineros Y La CPU Queda Libre, Pero La
         // Red, La Web Y Las Pantallas Siguen Como Siempre. Al Volver El Horario, A Minar.
         void setPaused(bool pausado) { paused_ = pausado; }
@@ -143,6 +182,7 @@ namespace m8ax
         std::atomic<bool> paused_{false};
         std::thread netThread_, statsThread_;
         std::vector<std::thread> workers_;
+        std::vector<int> ordenNucleos_; // El Nucleo De Cada Hilo Minero
         int threadCount_ = 1;
         ShaEngine engine_ = ShaEngine::Scalar;
 
@@ -152,6 +192,7 @@ namespace m8ax
 
         std::mutex jobMutex_;
         Job job_;
+        Job prevJob_; // El Anterior Si El Notify Viene Con clean_jobs=false
         std::atomic<uint64_t> jobSeq_{0};
         std::mutex extranonceMutex_; // Extranonce1Hex_: La Red Escribe, Los Mineros Leen
         std::string extranonce1Hex_;
@@ -170,6 +211,25 @@ namespace m8ax
         int authorizeId_ = 2;
         double suggestedDiff_ = 0.00015;
     };
+
+    // Byte Del Extranonce2 Sin Desplazar 32 O Mas: Si La Pool Pide Mas
+    // De 4 Bytes, Los De Delante Van A Cero Y El Contador A La Derecha.
+    inline uint8_t extranonce2Byte(uint32_t extranonce2, int en2Size, int i)
+    {
+        int sh = 8 * (en2Size - 1 - i);
+        return sh < 32 ? uint8_t(extranonce2 >> sh) : uint8_t(0);
+    }
+    // Un Share Vale Si Es Del Job Actual O Del Anterior Que La Pool
+    // Dejo Vivo Con clean_jobs=false.
+    inline bool shareJobAceptable(const std::string &actual,
+                                  const std::string &anterior,
+                                  const std::string &share)
+    {
+        return share == actual || (!anterior.empty() && share == anterior);
+    }
+    // Rechazo Por Dificultad Baja De Verdad: Codigo 23 O El Texto
+    // Entero. Buscar "low" A Secas Pillaba Hasta El "not allowed".
+    bool esRechazoDificultadBaja(const std::string &line);
 
     struct NotifyJob
     {
@@ -202,7 +262,7 @@ namespace m8ax
                                 std::string &error);
     // Los Nombres Que Pruebo En El mining.subscribe, En Orden: Primero
     // Mi Nombre Original Largo, El De La Barra, En Cualquier Pool. Si No
-    // Entra, Reintento Una Vez Con NerdMinerV2/<Version> Y Ya Esta.
+    // Entra, Reintento Una Vez Con NerdMinerV2M8AXPC, Sin Barra.
     std::vector<std::string> subscribeUserAgents();
     // El Id De Una Respuesta De La Pool, Numero O Cadena Con Numero. Si
     // Es Una Notificacion ( Trae Method ), No Trae Id O No Es Un Entero,

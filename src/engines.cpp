@@ -176,9 +176,54 @@ namespace m8ax
         {
             hashSimd2<__m128i, 4>(core, nonces, out, &nonceVec4);
         }
+        int scanSse2(const MinerJobCore &core, const uint32_t *nonces, int count,
+                     uint64_t threshold, int *candIdx, uint8_t candHash[][32])
+        {
+            __m128i state[8], words[16];
+            preparaBloque<__m128i, 4>(core, state, words);
+            int n = 0, i = 0;
+            for (; i + 8 <= count; i += 8)
+                n = scanSimd2<__m128i, 4>(state, words, nonces + i, i, threshold,
+                                          candIdx, candHash, n, &nonceVec4);
+            for (; i + 4 <= count; i += 4)
+                n = scanSimd1<__m128i, 4>(state, words, nonces + i, i, threshold,
+                                          candIdx, candHash, n, &nonceVec4);
+            if (i < count)
+            {
+                int m = scanScalar(core, nonces + i, count - i, threshold,
+                                   candIdx + n, candHash + n);
+                for (int j = 0; j < m; j++)
+                    candIdx[n + j] += i;
+                n += m;
+            }
+            return n;
+        }
 
     }
 #endif
+
+    namespace detail
+    {
+        // Escaneo Escalar Con El Hash De Siempre: El Escalar Rapido Que
+        // Probe En Mi i5 Bajaba De 1,99 A 1,22, Asi Que Fuera.
+        int scanScalar(const MinerJobCore &core, const uint32_t *nonces, int count,
+                       uint64_t threshold, int *candIdx, uint8_t candHash[][32])
+        {
+            int n = 0;
+            for (int i = 0; i < count; i++)
+            {
+                uint8_t out[32];
+                hashHeaderNonce(core, nonces[i], out);
+                if (hashTop64(out) <= threshold)
+                {
+                    candIdx[n] = i;
+                    memcpy(candHash[n], out, 32);
+                    n++;
+                }
+            }
+            return n;
+        }
+    }
 
     void hashHeaderNonces(ShaEngine e, const MinerJobCore &core,
                           const uint32_t *nonces, int count, uint8_t out[][32])
@@ -201,6 +246,8 @@ namespace m8ax
         }
         else if (e == ShaEngine::ShaNi)
         {
+            for (; i + 8 <= count; i += 8)
+                detail::hashShaNi8(core, nonces + i, out + i);
             for (; i + 4 <= count; i += 4)
                 detail::hashShaNi4(core, nonces + i, out + i);
             for (; i + 2 <= count; i += 2)
@@ -212,6 +259,21 @@ namespace m8ax
 #endif
         for (; i < count; i++)
             hashHeaderNonce(core, nonces[i], out[i]);
+    }
+
+    int scanHeaderNonces(ShaEngine e, const MinerJobCore &core,
+                         const uint32_t *nonces, int count, uint64_t threshold,
+                         int *candIdx, uint8_t candHash[][32])
+    {
+#if M8AX_X86
+        if (e == ShaEngine::Sse2x4)
+            return detail::scanSse2(core, nonces, count, threshold, candIdx, candHash);
+        if (e == ShaEngine::Avx2x8)
+            return detail::scanAvx2(core, nonces, count, threshold, candIdx, candHash);
+        if (e == ShaEngine::ShaNi)
+            return detail::scanShaNi(core, nonces, count, threshold, candIdx, candHash);
+#endif
+        return detail::scanScalar(core, nonces, count, threshold, candIdx, candHash);
     }
 
 }

@@ -26,6 +26,7 @@
 #include "leds.hpp"
 #include <ctime>
 #include <thread>
+#include <random>
 
 namespace m8ax
 {
@@ -179,6 +180,10 @@ static const UINT ID_HORARIO_NOCHE = 1004;
 static const UINT ID_HORARIO_DIA = 1005;
 static const UINT ID_YOUTUBE = 1006;
 static const UINT ID_PAYPAL = 1007;
+static const UINT ID_SERVIDOR_WEB = 1008;
+static const UINT ID_NFTS = 1009;
+static const UINT ID_PANTALLA_BASE = 2000; // + Numero De Pantalla, 0 A 50
+static HMENU g_gruposPantallas[6] = {};
 static HICON g_iconBig = nullptr;
 static HICON g_iconSmall = nullptr;
 static bool g_inTray = false;
@@ -250,6 +255,25 @@ static void updateTrayTooltip(HWND hwnd)
     Shell_NotifyIconA(NIM_MODIFY, &nid);
 }
 
+static void queWindowsNoMeFrene(); // Abajo, Junto Al Arranque
+
+// Solo Al Minimizar, Al Volver Y Una Vez Al Perder El Foco Le Repito
+// A Windows Que No Me Frene. Nada De Repetirlo Cada Pocos Segundos Ni
+// De Andar Mirando Si Estoy Tapado: Eso Lo Probe Y Minaba Peor. Sin
+// Subir Prioridad: Mis Mineros Siguen En Base 5 Como Prime95,
+// Cediendo Si Uso El PC Y Minando A Tope Si No Hago Nada.
+static void reaplicaQueNoMeFrenen(bool siempre = false)
+{
+    static ULONGLONG ultima = 0;
+    ULONGLONG ahora = GetTickCount64();
+    if (!siempre && ultima && ahora - ultima < 1000)
+        return;
+    ultima = ahora;
+    queWindowsNoMeFrene();
+    if (g_miner)
+        g_miner->reaplicaPrioridadMineros();
+}
+
 static void minimizeToTray(HWND hwnd)
 {
     if (g_inTray)
@@ -262,6 +286,9 @@ static void minimizeToTray(HWND hwnd)
     g_inTray = true;
     addTrayIcon(hwnd);
     ShowWindow(hwnd, SW_HIDE);
+    // Recien Escondida La Ventana Es Cuando Windows Puede Tratarme
+    // Como Fondo: Le Repito Que No Me Frene, A Mi Y A Mis Mineros.
+    reaplicaQueNoMeFrenen(true);
 }
 
 static void restoreFromTray(HWND hwnd)
@@ -276,6 +303,7 @@ static void restoreFromTray(HWND hwnd)
     ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(hwnd);
     BringWindowToTop(hwnd);
+    reaplicaQueNoMeFrenen(true);
 }
 
 // ---- Mi Horario De Minar ----
@@ -284,18 +312,24 @@ static void restoreFromTray(HWND hwnd)
 // Vistazo. Fuera De Horario Los Hilos Mineros Paran Y La CPU Queda
 // Libre, Pero El Programa Sigue Vivo: Pantallas, Web, Telegram Y
 // Precios Como Siempre. Al Entrar En Horario Reanuda Solo.
-static std::string g_horario = "siempre";
+// El Horario Vive En g_state: Lo Cambia El Menu O La Web Y Vale Igual.
+static int horarioNumero() { return g_state.horario.load(); }
+static const char *horarioNombre()
+{
+    return horarioNumero() == 2 ? "dia" : horarioNumero() == 3 ? "noche"
+                                                               : "siempre";
+}
 
 static bool tocaMinarAhora()
 {
-    if (g_horario == "noche" || g_horario == "dia")
+    if (horarioNumero() == 2 || horarioNumero() == 3)
     {
         std::time_t t = std::time(nullptr);
         std::tm tmv{};
         localtime_s(&tmv, &t);
         int hora = tmv.tm_hour;
         bool esDia = hora >= 8 && hora < 20;
-        return g_horario == "dia" ? esDia : !esDia;
+        return horarioNumero() == 2 ? esDia : !esDia;
     }
     return true;
 }
@@ -311,20 +345,21 @@ static void refrescaMenuOpciones()
     if (!g_menuOpciones)
         return;
     CheckMenuItem(g_menuOpciones, ID_HORARIO_SIEMPRE,
-                  MF_BYCOMMAND | (g_horario == "siempre" ? MF_CHECKED : MF_UNCHECKED));
+                  MF_BYCOMMAND | (horarioNumero() == 1 ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(g_menuOpciones, ID_HORARIO_NOCHE,
-                  MF_BYCOMMAND | (g_horario == "noche" ? MF_CHECKED : MF_UNCHECKED));
+                  MF_BYCOMMAND | (horarioNumero() == 3 ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(g_menuOpciones, ID_HORARIO_DIA,
-                  MF_BYCOMMAND | (g_horario == "dia" ? MF_CHECKED : MF_UNCHECKED));
+                  MF_BYCOMMAND | (horarioNumero() == 2 ? MF_CHECKED : MF_UNCHECKED));
 }
 
 static void eligeHorario(const char *horario)
 {
-    g_horario = horario;
+    int numero = std::string(horario) == "dia"     ? 2
+                 : std::string(horario) == "noche" ? 3
+                                                   : 1;
+    g_state.horario = numero;
     aplicaHorario();
     refrescaMenuOpciones();
-    int numero = g_horario == "dia" ? 2 : g_horario == "noche" ? 3
-                                                               : 1;
     g_cfg.horario = numero;
     guardaHorarioEnConfig(g_cfg.path, numero);
 }
@@ -332,8 +367,44 @@ static void eligeHorario(const char *horario)
 // Mi Barra De Menu De Arriba, Visible Como En Todos Los Programas,
 // Que Si No La Gente No Sabe Que Hay Menu. Un Desplegable Opciones
 // Con Mi Horario De Minar Y Salir, Y A La Derecha Del Todo Mi
-// Donación PayPal Y Mi YouTube, Que Al Pincharlos Se Abren En El
+// NFTs De Mi Padre, Mi Donación PayPal Y Mi YouTube, Que Al
+// Pincharlos Se Abren En El
 // Navegador. El De La Bandeja Sigue Igual, Para Quien Ya Lo Conozca.
+
+// Mi Selector De Pantalla: Las 51 Con Su Nombre, De Diez En Diez Para
+// Que El Menu Quepa En Pantalla Sin Andar Con La Rueda. Pinchas Y Vas
+// Directo, Sin Pasar Una A Una Con Las Flechas.
+static HMENU creaMenuPantallas()
+{
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return nullptr;
+    for (int grupo = 0; grupo < 6; grupo++)
+    {
+        int desde = grupo * 10;
+        int hasta = desde + 9;
+        if (hasta >= SCREEN_COUNT)
+            hasta = SCREEN_COUNT - 1;
+        HMENU sub = CreatePopupMenu();
+        if (!sub)
+            continue;
+        g_gruposPantallas[grupo] = sub;
+        for (int i = desde; i <= hasta; i++)
+        {
+            char texto[256];
+            snprintf(texto, sizeof(texto), "%d - %s", i + 1, screenName(i));
+            wchar_t ancho[256];
+            MultiByteToWideChar(CP_UTF8, 0, texto, -1, ancho, 256);
+            AppendMenuW(sub, MF_STRING | (i == g_screen ? MF_CHECKED : MF_UNCHECKED),
+                        ID_PANTALLA_BASE + i, ancho);
+        }
+        wchar_t titulo[32];
+        swprintf(titulo, 32, L"Pantallas %d A %d", desde + 1, hasta + 1);
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)sub, titulo);
+    }
+    return menu;
+}
+
 static HMENU creaBarraMenu()
 {
     HMENU opciones = CreatePopupMenu();
@@ -341,7 +412,7 @@ static HMENU creaBarraMenu()
     if (!opciones || !barra)
         return nullptr;
     auto marca = [](const char *h)
-    { return MF_STRING | (g_horario == h ? MF_CHECKED : MF_UNCHECKED); };
+    { return MF_STRING | (std::string(horarioNombre()) == h ? MF_CHECKED : MF_UNCHECKED); };
     AppendMenuW(opciones, marca("siempre"), ID_HORARIO_SIEMPRE,
                 L"Minar Todo El Tiempo");
     AppendMenuW(opciones, marca("dia"), ID_HORARIO_DIA,
@@ -349,13 +420,18 @@ static HMENU creaBarraMenu()
     AppendMenuW(opciones, marca("noche"), ID_HORARIO_NOCHE,
                 L"Minar De 20h A 8h Por La Noche");
     AppendMenuW(opciones, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(opciones, MF_POPUP, (UINT_PTR)creaMenuPantallas(),
+                L"Ir A Pantalla");
+    AppendMenuW(opciones, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(opciones, MF_STRING, ID_TRAY_EXIT, L"Salir");
     AppendMenuW(barra, MF_POPUP, (UINT_PTR)opciones, L"Opciones");
-    // MF_RIGHTJUSTIFY Manda Mi Donación Y Mi YouTube A La Derecha
-    // Del Todo De La Barra, Separados De Opciones. Sin Desplegable:
-    // Pinchar Y Abre.
-    AppendMenuW(barra, MF_STRING | MF_RIGHTJUSTIFY, ID_PAYPAL,
-                L"Donación PayPal");
+    AppendMenuW(barra, MF_STRING, ID_SERVIDOR_WEB, L"Abrir Servidor Web");
+    // MF_RIGHTJUSTIFY Manda Los NFTs, Mi Donación Y Mi YouTube A La
+    // Derecha Del Todo De La Barra, Separados De Opciones. Sin
+    // Desplegable: Pinchar Y Abre.
+    AppendMenuW(barra, MF_STRING | MF_RIGHTJUSTIFY, ID_NFTS,
+                L"¿Te Gustan Los NFTs De Mi Padre?");
+    AppendMenuW(barra, MF_STRING, ID_PAYPAL, L"Donación PayPal");
     AppendMenuW(barra, MF_STRING, ID_YOUTUBE, L"M8AX YouTube");
     g_menuOpciones = opciones;
     g_barraMenu = barra;
@@ -368,7 +444,7 @@ static void trayMenu(HWND hwnd)
     if (!menu)
         return;
     auto marca = [](const char *h)
-    { return MF_STRING | (g_horario == h ? MF_CHECKED : MF_UNCHECKED); };
+    { return MF_STRING | (std::string(horarioNombre()) == h ? MF_CHECKED : MF_UNCHECKED); };
     AppendMenuW(menu, marca("siempre"), ID_HORARIO_SIEMPRE,
                 L"Minar Todo El Tiempo");
     AppendMenuW(menu, marca("dia"), ID_HORARIO_DIA,
@@ -766,17 +842,48 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             eligeHorario("noche");
         else if (LOWORD(wp) == ID_HORARIO_DIA)
             eligeHorario("dia");
+        else if (LOWORD(wp) >= ID_PANTALLA_BASE &&
+                 LOWORD(wp) < ID_PANTALLA_BASE + SCREEN_COUNT)
+        {
+            g_screen = int(LOWORD(wp) - ID_PANTALLA_BASE);
+            g_state.screen = g_screen;
+            g_autoTimer = 0;
+        }
         else if (LOWORD(wp) == ID_TRAY_EXIT)
             PostMessage(hwnd, WM_CLOSE, 0, 0);
         else if (LOWORD(wp) == ID_YOUTUBE)
             ShellExecuteW(hwnd, L"open", L"https://youtube.com/m8ax",
                           nullptr, nullptr, SW_SHOWNORMAL);
+        else if (LOWORD(wp) == ID_NFTS)
+            ShellExecuteW(hwnd, L"open", L"https://opensea.io/m8ax",
+                          nullptr, nullptr, SW_SHOWNORMAL);
         else if (LOWORD(wp) == ID_PAYPAL)
             ShellExecuteW(hwnd, L"open", L"https://paypal.me/m8ax",
                           nullptr, nullptr, SW_SHOWNORMAL);
+        else if (LOWORD(wp) == ID_SERVIDOR_WEB)
+        {
+            // Mi Web Local, En El Puerto Que Ponga Mi config.ini.
+            // Si La Tengo Desactivada ( Puerto 0 ) No Abro Nada.
+            if (g_cfg.webPort > 0)
+            {
+                wchar_t url[64];
+                swprintf(url, 64, L"http://127.0.0.1:%d/", g_cfg.webPort);
+                ShellExecuteW(hwnd, L"open", url, nullptr, nullptr,
+                              SW_SHOWNORMAL);
+            }
+        }
         else
             break;
         return 0;
+    case WM_INITMENUPOPUP:
+        // La Pantalla En La Que Estoy, Marcada Al Abrir El Menu.
+        for (HMENU grupo : g_gruposPantallas)
+            if (grupo)
+                for (int i = 0; i < SCREEN_COUNT; i++)
+                    CheckMenuItem(grupo, ID_PANTALLA_BASE + i,
+                                  MF_BYCOMMAND |
+                                      (i == g_screen ? MF_CHECKED : MF_UNCHECKED));
+        break;
     case WM_CLOSE:
         empiezaCierre(hwnd);
         return 0;
@@ -792,6 +899,12 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // Bandeja. Maximizar Y Restaurar No Se Tocan.
         if (wp == SIZE_MINIMIZED)
             minimizeToTray(hwnd);
+        break;
+    case WM_ACTIVATE:
+        // Una Sola Vez Al Perder El Foco, Cuando El Navegador Se Pone
+        // Encima. Nada Mas: Repetirlo O Mirar Si Estoy Tapado Salio Peor.
+        if (LOWORD(wp) == WA_INACTIVE)
+            reaplicaQueNoMeFrenen();
         break;
     case WM_DESTROY:
         removeTrayIcon(hwnd); // Que No Quede El Icono Huerfano Al Salir
@@ -938,6 +1051,79 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 // Clic. Navidad Y Ano Nuevo: Nieve 5 s Y Texto 1,5 s, Del 20 Dic Al 6
 // Ene, Al Arrancar Y Luego Los Dias Pares A Y Media En Horas Pares
 // ( 8-15, 19-23 Y Hasta Las 2 ), Una Vez Por Hora. Sin Pitidos Extra.
+// mensajeAnimo Tal Cual Mi Firmware: 4 Textos Y 2 Caritas, Mismos
+// Colores, Sitios Y Tiempos. Aqui Sin delay(), Por Fases.
+static void dibujaAnimo(uint32_t n, uint16_t color565, double ta)
+{
+    const Color negro = col(0, 0, 0), blanco = col(255, 255, 255);
+    const Color amarillo = c565(0xFFE0), naranja = c565(0xFD20);
+    g_gfx.fillRect(0, 0, FB_W, FB_H, negro);
+    int v = int(n % 6);
+    if (v >= 4)
+    {
+        auto ojo = [&](int x, int y)
+        {
+            g_gfx.fillCircle(x, y, 20, blanco);
+            g_gfx.drawCircle(x, y, 20, negro);
+            g_gfx.fillCircle(x + 4, y + 3, 9, negro);
+            g_gfx.fillCircle(x + 7, y - 1, 3, blanco);
+        };
+        auto arco = [&](int cx, int cy, int r, int a0, int a1, int grosor,
+                        Color c)
+        {
+            for (int a = a0; a <= a1; a += 3)
+            {
+                double rad = a * 0.0174533;
+                g_gfx.fillCircle(cx + int(std::lround(r * std::cos(rad))),
+                                 cy + int(std::lround(r * std::sin(rad))),
+                                 grosor, c);
+            }
+        };
+        auto sonrisa = [&]
+        { arco(160, 100, 62, 25, 155, 4, negro); };
+        g_gfx.fillCircle(160, 106, 102, naranja);
+        g_gfx.fillCircle(160, 106, 98, amarillo);
+        ojo(122, 84);
+        ojo(198, 84);
+        sonrisa();
+        g_gfx.text(160, 214, "... By M8AX ...", 16, blanco, 1);
+        if (v == 4)
+        {
+            bool abierto = ta < 0.6 || (ta >= 1.2 && ta < 1.7) || ta >= 2.3;
+            if (!abierto)
+            {
+                g_gfx.fillCircle(198, 84, 24, amarillo);
+                arco(198, 96, 18, 200, 340, 4, negro);
+            }
+        }
+        else
+        {
+            bool fuera = (ta >= 0.5 && ta < 1.3) || (ta >= 1.7 && ta < 2.5);
+            if (fuera)
+            {
+                g_gfx.fillRoundRect(140, 152, 40, 42, 16, c565(0xF800));
+                g_gfx.drawFastVLine(160, 160, 24, c565(0x8000));
+            }
+        }
+        return;
+    }
+    static const char *const textos[4][6] = {
+        {"La Esperanza Es", "Lo Ultimo Que", "Se Pierde...",
+         "Lo Conseguiremos!", "", "VAMOS !"},
+        {"Hope Is The Last", "Thing To Lose, We", "Will Achieve It!", "",
+         "COME ON !", ""},
+        {"Paciencia, Que Un", "Dia Seremos Ricos", "Y Lo Celebraremos", "",
+         "ANIMO !", ""},
+        {"Someday We Will", "Be Rich, Keep", "Mining, Friend!", "",
+         "NEVER GIVE UP !", ""}};
+    int nl = v == 0 ? 6 : 5;
+    int y = (240 - (nl * 24 + 8 + 16)) / 2;
+    for (int i = 0; i < nl; i++, y += 24)
+        if (textos[v][i][0])
+            g_gfx.text(160, y, textos[v][i], 24, c565(color565), 1);
+    g_gfx.text(160, y + 8, "... By M8AX ...", 16, blanco, 1);
+}
+
 static void dibujaAvisos(double timeSec)
 {
     bool ingles = false;
@@ -1003,7 +1189,41 @@ static void dibujaAvisos(double timeSec)
         }
     }
     double t = timeSec - navDesde;
-    if (t < 0 || t >= 6.5)
+    bool navActiva = t >= 0 && t < 6.5;
+    // Animo De Mi Firmware, Sin Bloquear Nada: 3 Segundos Encima Y A
+    // Seguir Minando. Bloque Y Navidad Mandan; El 10 De Marzo Tampoco
+    // Sale, Que Es Mi Cumpleanos. Minimizado No Se Dispara Y Si Te
+    // Minimiza Encima, Caduca Solo Por Tiempo Y No Se Queda Pegado.
+    {
+        static double animoDesde = -100.0;
+        static uint32_t animoRnd = 0;
+        static uint16_t animoColor = 0xFFFF;
+        static std::mt19937 rng{std::random_device{}() ^
+                                uint32_t(nowEpoch())};
+        double ta = timeSec - animoDesde;
+        bool cumple = mes == 3 && dia == 10;
+        if (!navActiva && !cumple && ta >= 3.0)
+        {
+            uint32_t rnd = rng();
+            if (animoToca(rnd, tmv.tm_sec, dia))
+            {
+                animoDesde = timeSec;
+                animoRnd = rnd;
+                static const uint16_t colores[15] = {
+                    0xFFFF, 0xF800, 0x07E0, 0x001F, 0xFFE0, 0x07FF, 0xF81F,
+                    0xFD20, 0xAFE5, 0xFC9F, 0x915C, 0x867D, 0x04FF, 0xFEA0,
+                    0xF810};
+                animoColor = colores[rng() % 15];
+                ta = 0;
+            }
+        }
+        if (!navActiva && ta >= 0 && ta < 3.0)
+        {
+            dibujaAnimo(animoRnd, animoColor, ta);
+            return;
+        }
+    }
+    if (!navActiva)
         return;
     g_gfx.fillRect(0, 0, FB_W, FB_H, col(0, 0, 0));
     if (t < 5.0)
@@ -1271,7 +1491,7 @@ static void render(HWND hwnd, double timeSec)
     g_input.backspace = false;
 }
 
-// M8AX - Que Windows No Me Frene Al Minimizar: En Primer Plano Minaba
+// M8AX - Que Windows No Me Frene Al Minimizar Ni Tapado: En Primer Plano Minaba
 // A Unos 22 MH/s Y Minimizado La Pool Me Marcaba Unos 4, Porque
 // Windows Frena Lo Que No Se Ve Para Ahorrar Bateria. Al Arrancar Le
 // Digo Que A Mi No Me Frene, Y Minimizado Mina Igual Que En Primer
@@ -1293,6 +1513,7 @@ static void queWindowsNoMeFrene()
     const int ProcessPowerThrottlingMio = 4;
     const ULONG VersionActual = 1;
     const ULONG FrenoDeVelocidad = 0x1;
+    const ULONG FrenoDeTemporizador = 0x4; // Solo Windows 11 Lo Conoce
 
     HMODULE k32 = GetModuleHandleA("kernel32.dll");
     typedef BOOL(WINAPI * SetProcessInformationFn)(HANDLE, int, LPVOID, DWORD);
@@ -1303,9 +1524,17 @@ static void queWindowsNoMeFrene()
     {
         FrenosDeWindows frenos{};
         frenos.version = VersionActual;
-        frenos.controlMask = FrenoDeVelocidad;
         frenos.stateMask = 0; // Cero Quiere Decir Que Ese Freno No Me Lo Aplique A Mi
-        setInfo(GetCurrentProcess(), ProcessPowerThrottlingMio, &frenos, sizeof(frenos));
+        frenos.controlMask = FrenoDeVelocidad | FrenoDeTemporizador;
+        if (!setInfo(GetCurrentProcess(), ProcessPowerThrottlingMio, &frenos,
+                     sizeof(frenos)))
+        {
+            // Windows Viejo No Conoce El Segundo Freno Y Rechaza Todo:
+            // Repito Solo Con El De Velocidad, Que Es El Que Mina.
+            frenos.controlMask = FrenoDeVelocidad;
+            setInfo(GetCurrentProcess(), ProcessPowerThrottlingMio, &frenos,
+                    sizeof(frenos));
+        }
     }
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -1346,9 +1575,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
 
     std::string dir = exeDir();
     g_cfg = loadConfig(dir + "\\config.ini");
-    g_horario = g_cfg.horario == 2   ? "dia"
-                : g_cfg.horario == 3 ? "noche"
-                                     : "siempre";
+    g_state.horario = g_cfg.horario;
     g_auto = g_cfg.autoScreen;
     g_state.autoMode = g_auto;
     g_state.telegramMinutes = g_cfg.telegramMinutes;
@@ -1562,13 +1789,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
             // Era Gastar CPU Para Ver Lo Mismo: A 15 Se Ven Igual Y Esa
             // CPU Mina. Los Juegos Y Las Animaciones Siguen A 30, Que Ahi
             // Si Se Nota.
-            static const bool pantallaQuieta[50] = {
+            static const bool pantallaQuieta[SCREEN_COUNT] = {
                 false, true, true, true, false, true, true, false, false, false,
                 false, true, true, true, false, true, true, true, false, false,
                 false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, true, true, false, true, false};
-            if (g_screen >= 0 && g_screen < 50 && pantallaQuieta[g_screen] &&
+                false, false, false, false, false, true, true, false, false, true,
+                false};
+            if (g_screen >= 0 && g_screen < SCREEN_COUNT &&
+                pantallaQuieta[g_screen] &&
                 intervalo < 1.0 / 15.0)
                 intervalo = 1.0 / 15.0;
         }
@@ -1593,12 +1822,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
             else
                 pasoAnimacion(hwnd);
         }
-        // Mi Horario Se Mira Cada Dos Segundos: Al Entrar En Horario
-        // Reanuda Solo Y Al Salir Para, Sin Tocar Nada Mas.
+        // Mi Horario: Si Lo Cambian Desde La Web Se Aplica Al Momento,
+        // Y Cada Dos Segundos Se Mira La Hora Para Entrar Y Salir Solo.
         {
             static ULONGLONG ultimoHorario = 0;
+            static int horarioAplicado = -1;
             ULONGLONG ahoraMs = GetTickCount64();
-            if (ahoraMs - ultimoHorario >= 2000)
+            if (horarioNumero() != horarioAplicado)
+            {
+                horarioAplicado = horarioNumero();
+                ultimoHorario = ahoraMs;
+                aplicaHorario();
+                refrescaMenuOpciones();
+            }
+            else if (ahoraMs - ultimoHorario >= 2000)
             {
                 ultimoHorario = ahoraMs;
                 aplicaHorario();
@@ -1611,13 +1848,31 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
             g_screen = g_state.screen.load();
             g_autoTimer = 0;
         }
+        // Al Entrar En Las Simulaciones Empiezan De Cero, Venga De
+        // Donde Venga: Automatico, Teclas, Raton O Web.
+        static int pantallaAnterior = -1;
+        if (g_screen == PANTALLA_SIMULACIONES &&
+            pantallaAnterior != PANTALLA_SIMULACIONES)
+            reiniciaSimulaciones(timeSec);
         g_auto = g_state.autoMode.load();
         if (g_auto)
         {
-            g_autoTimer += dt;
-            if (g_autoTimer >= 60.0)
-                nextScreen(1);
+            // En Las Simulaciones El Automatico No Corta Al Minuto:
+            // Se Queda Hasta Que Acaban Todas Y Luego Sigue.
+            if (g_screen == PANTALLA_SIMULACIONES)
+            {
+                if (simulacionesAcabadas(timeSec,
+                                         miner.stats().hashrate.load()))
+                    nextScreen(1);
+            }
+            else
+            {
+                g_autoTimer += dt;
+                if (g_autoTimer >= 60.0)
+                    nextScreen(1);
+            }
         }
+        pantallaAnterior = g_screen;
         // Pitidos: A La Hora En Punto, A Y Media Y Si Mino Un Bloque ( Pi Pi
         // Pi Cada 30 s Hasta Hacer Clic ), Como En Mi Firmware. Nada Mas:
         // Ni SOS, Ni Telegram, Ni Juegos, Ni Shares. Y Con sonido = 0 En

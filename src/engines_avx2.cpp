@@ -30,6 +30,28 @@ namespace m8ax
         {
             hashSimd2<__m256i, 8>(core, nonces, out, &nonceVec8);
         }
+        int scanAvx2(const MinerJobCore &core, const uint32_t *nonces, int count,
+                     uint64_t threshold, int *candIdx, uint8_t candHash[][32])
+        {
+            __m256i state[8], words[16];
+            preparaBloque<__m256i, 8>(core, state, words);
+            int n = 0, i = 0;
+            for (; i + 16 <= count; i += 16)
+                n = scanSimd2<__m256i, 8>(state, words, nonces + i, i, threshold,
+                                          candIdx, candHash, n, &nonceVec8);
+            for (; i + 8 <= count; i += 8)
+                n = scanSimd1<__m256i, 8>(state, words, nonces + i, i, threshold,
+                                          candIdx, candHash, n, &nonceVec8);
+            if (i < count)
+            {
+                int m = scanScalar(core, nonces + i, count - i, threshold,
+                                   candIdx + n, candHash + n);
+                for (int j = 0; j < m; j++)
+                    candIdx[n + j] += i;
+                n += m;
+            }
+            return n;
+        }
     }
 }
 #endif

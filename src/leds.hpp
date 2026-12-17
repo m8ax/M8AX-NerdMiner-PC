@@ -104,8 +104,16 @@ namespace m8ax
                (mday % 2 == 0);
     }
 
+    // Animo Como mensajeAnimo De Mi Firmware: Dias Pares, Segundos
+    // Pares Hasta El 20, Y El Azar Mandando. 6 Variantes, 3 Segundos.
+    inline bool animoToca(uint32_t rnd, int second, int mday)
+    {
+        return rnd <= 10031977u && second <= 20 && second % 2 == 0 &&
+               mday % 2 == 0;
+    }
+
     // Normales: Las Que En Mi Firmware Llaman A manejandoLeds(), Miradas Una A Una.
-    // Halving 4, ECG 7, Banner 18, Primos 19, Juegos Y SOS 49 No, Llevan Lo Suyo.
+    // Halving 4, ECG 7, Banner 18, Primos 19, Juegos Y SOS 50 No, Llevan Lo Suyo.
     // No Tocar, Que Asi Va En La CYD.
     static inline bool ledPantallaNormal(int screen)
     {
@@ -131,7 +139,8 @@ namespace m8ax
         case 45:
         case 46:
         case 47:
-        case 48:
+        case 48: // Simulaciones, Exclusiva PC
+        case 49:
             return true;
         default:
             return false;
@@ -371,11 +380,22 @@ namespace m8ax
                 return; // Sin Hora Fiable No Hay Pulso, No Vaya A Pitar A Las 3 De La Manana
             const int64_t slot = c.epochSec / 1800;
             if (slot == pulsoSlot_)
+            {
+                pulsoUltimoEpoch_ = c.epochSec;
                 return;
-            if (c.minute % 30 != 0)
+            }
+            // Si El Bucle Estaba Bloqueado Justo En La Hora ( Menu Abierto,
+            // Ventana Arrastrada ) Y Ya Es Y 01, El Pitido No Se Pierde:
+            // Suena Al Volver, Si Cruce El Slot Desde El Tick Anterior.
+            bool cruzado = pulsoUltimoEpoch_ > 0 &&
+                           pulsoUltimoEpoch_ / 1800 < slot &&
+                           c.epochSec - slot * 1800 < 120;
+            pulsoUltimoEpoch_ = c.epochSec;
+            if (c.minute % 30 != 0 && !cruzado)
                 return;
             pulsoSlot_ = slot;
-            pulsoTipo_ = (c.minute == 0) ? 1 : 2;
+            int minutoSlot = c.minute - int((c.epochSec - slot * 1800) / 60);
+            pulsoTipo_ = (minutoSlot % 60 == 0) ? 1 : 2;
             pulsoNoche_ = noche;
             pulsoPaso_ = 0;
             pulsoT_ = c.nowMs;
@@ -399,6 +419,7 @@ namespace m8ax
         int pulsoPaso_ = 0;
         int64_t pulsoT_ = 0;
         int64_t pulsoSlot_ = -1;
+        int64_t pulsoUltimoEpoch_ = -1; // Para No Perder El Pitido Si El Bucle Se Bloquea
         int lastScreen_ = -1;
         bool avisoActivo_ = false;
         int64_t avisoDesdeMs_ = 0;
@@ -417,7 +438,7 @@ namespace m8ax
     };
     static inline LedPos ledPosicion(int screen)
     {
-        static const LedPos POS[50] = {
+        static const LedPos POS[51] = {
             {205, 113}, // 0 Minero: Derecha Del Relojito, Bajo El 32-Bit Shares. No Lo Muevas
             {18, 4},    // 1 Precio: Arriba A La Izquierda, Como Pedi Yo
             {18, 4},    // 2 Reloj: Igual Que La 1
@@ -466,10 +487,11 @@ namespace m8ax
             {205, 164}, // 45 QR: Derecha Del Hashrate, Fuera Del QR O No Lo Lee Ni El Movil
             {302, 8},   // 46 Gracias: Arriba Derecha
             {209, 4},   // 47 Pelicula: Derecha De La fecha/hora
-            {302, 8},   // 48 Mensaje: Esquina, Es Lo Que Menos Tapa
-            {302, 8},   // 49 SOS: Arriba Derecha, Sobre Las Letras
+            {302, 8},   // 48 Simulaciones: Arriba A La Derecha Del Todo
+            {302, 8},   // 49 Mensaje: Esquina, Es Lo Que Menos Tapa
+            {302, 8},   // 50 SOS: Arriba Derecha, Sobre Las Letras
         };
-        if (screen < 0 || screen > 49)
+        if (screen < 0 || screen > 50)
             return {302, 10};
         LedPos p = POS[screen];
         // 2 px Mas Abajo, Menos La Fila Inferior, Que Pisaria Los Precios.

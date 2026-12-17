@@ -3,7 +3,7 @@
 namespace m8ax
 {
     const char *screenName(int);
-    constexpr int SCREEN_COUNT = 50;
+    constexpr int SCREEN_COUNT = 51; // 50 De La CYD + 1 Exclusiva PC Tras El Cine
 }
 #include "telegram.hpp"
 #include <algorithm>
@@ -73,6 +73,70 @@ namespace m8ax
                 c = char(std::tolower((unsigned char)c));
             return h.find(n);
         }
+        std::string cabecera(const std::string &head, const std::string &nombre)
+        {
+            size_t p = buscaCabecera(head, "\r\n" + nombre + ":");
+            size_t ini = p == std::string::npos ? std::string::npos
+                                                : p + nombre.size() + 3;
+            if (p == std::string::npos &&
+                buscaCabecera(head.substr(0, nombre.size() + 1),
+                              nombre + ":") == 0)
+                ini = nombre.size() + 1;
+            if (ini == std::string::npos)
+                return "";
+            size_t e = head.find("\r\n", ini);
+            std::string v = head.substr(ini, e == std::string::npos ? e : e - ini);
+            size_t a = v.find_first_not_of(" \t");
+            size_t b = v.find_last_not_of(" \t");
+            return a == std::string::npos ? "" : v.substr(a, b - a + 1);
+        }
+        std::string minusculas(std::string s)
+        {
+            for (char &c : s)
+                c = char(std::tolower((unsigned char)c));
+            return s;
+        }
+        // Nombre Y Puerto De Un Host O De Una URL, Sin Esquema Ni Ruta.
+        bool parteHost(const std::string &v, std::string &nombre, int &puerto)
+        {
+            std::string s = v;
+            size_t esq = s.find("://");
+            if (esq != std::string::npos)
+                s = s.substr(esq + 3);
+            s = s.substr(0, s.find_first_of("/?#"));
+            size_t arroba = s.rfind('@');
+            if (arroba != std::string::npos)
+                s = s.substr(arroba + 1);
+            puerto = -1;
+            if (!s.empty() && s[0] == '[')
+            {
+                size_t c = s.find(']');
+                if (c == std::string::npos)
+                    return false;
+                nombre = minusculas(s.substr(1, c - 1));
+                if (c + 1 < s.size())
+                {
+                    if (s[c + 1] != ':')
+                        return false;
+                    puerto = std::atoi(s.c_str() + c + 2);
+                }
+                return !nombre.empty();
+            }
+            size_t dp = s.rfind(':');
+            if (dp != std::string::npos)
+            {
+                std::string p = s.substr(dp + 1);
+                if (p.empty() ||
+                    p.find_first_not_of("0123456789") != std::string::npos)
+                    return false;
+                puerto = std::atoi(p.c_str());
+                s = s.substr(0, dp);
+            }
+            nombre = minusculas(s);
+            return !nombre.empty() &&
+                   nombre.find_first_of(" \t/\\@") == std::string::npos;
+        }
+
         // Sin Codificar, Un Nombre Con Espacios O Acentos Rompe El Enlace.
         std::string urlEncode(const std::string &s)
         {
@@ -224,6 +288,39 @@ namespace m8ax
 
     }
 
+    bool webHostValido(const std::string &host, int puerto)
+    {
+        std::string nombre;
+        int p = -1;
+        if (!parteHost(host, nombre, p) || (p >= 0 && p != puerto))
+            return false;
+        if (nombre == "localhost" || nombre.find('.') == std::string::npos)
+            return true; // Nombre Del PC En Casa, Sin Dominio
+        // IP Tal Cual ( V4 O V6 Entre Corchetes Ya Sin Ellos )
+        bool ip = nombre.find_first_not_of("0123456789.") ==
+                      std::string::npos ||
+                  nombre.find(':') != std::string::npos;
+        if (ip)
+            return true;
+        for (const char *suf : {".local", ".lan", ".home", ".internal"})
+        {
+            std::string s = suf;
+            if (nombre.size() > s.size() &&
+                nombre.compare(nombre.size() - s.size(), s.size(), s) == 0)
+                return true;
+        }
+        return false;
+    }
+    bool webOrigenValido(const std::string &origen, const std::string &host,
+                         int puerto)
+    {
+        std::string n1, n2;
+        int p1 = -1, p2 = -1;
+        if (!parteHost(origen, n1, p1) || !parteHost(host, n2, p2))
+            return false;
+        return n1 == n2 && (p1 < 0 || p1 == puerto);
+    }
+
     void WebServer::start()
     {
         if (cfg_.webPort <= 0 || running_.exchange(true))
@@ -274,8 +371,26 @@ namespace m8ax
             sock_t c = accept(ls, nullptr, nullptr);
             if (c == sock_t(-1))
                 break;
+            // Tope De Conexiones: Sin Esto, Abrir Conexiones Sin Parar
+            // Era Abrir Hilos Sin Parar.
+            if (conexiones_.fetch_add(1) >= 16)
+            {
+                conexiones_--;
+                closeSock(c);
+                continue;
+            }
             std::thread([this, c]
-                        { handle(intptr_t(c)); })
+                        {
+                            try
+                            {
+                                handle(intptr_t(c));
+                            }
+                            catch (...)
+                            {
+                                closeSock(c); // Nada De La Web Tumba El Minero
+                            }
+                            conexiones_--;
+                        })
                 .detach();
         }
         closeSock(ls);
@@ -293,74 +408,6 @@ namespace m8ax
         timeval tv{60, 0};
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 #endif
-        std::string req;
-        char buf[65536];
-        size_t headerEnd = std::string::npos;
-        int64_t contentLength = 0;
-        bool aviso100 = false;
-        // Tope Cabecera + 64 MB. Con 4 MB Un Fichero Grande No Subia.
-        while (req.size() < size_t(66) * 1024 * 1024)
-        {
-            int n = int(recv(s, buf, sizeof buf, 0));
-            if (n <= 0)
-                break;
-            req.append(buf, size_t(n));
-            if (headerEnd == std::string::npos)
-            {
-                headerEnd = req.find("\r\n\r\n");
-                if (headerEnd != std::string::npos)
-                {
-                    std::string head = req.substr(0, headerEnd);
-                    size_t cl = buscaCabecera(head, "Content-Length:");
-                    if (cl != std::string::npos)
-                        contentLength = std::atoll(head.c_str() + cl + 15);
-                    // Hay Clientes Que Esperan El 100 Antes De Mandar El Cuerpo.
-                    if (!aviso100 &&
-                        buscaCabecera(head, "Expect:") != std::string::npos &&
-                        buscaCabecera(head, "100-continue") != std::string::npos)
-                    {
-                        const char *ok = "HTTP/1.1 100 Continue\r\n\r\n";
-                        ::send(s, ok, int(std::strlen(ok)), 0);
-                        aviso100 = true;
-                    }
-                }
-            }
-            if (headerEnd != std::string::npos &&
-                int64_t(req.size() - headerEnd - 4) >= contentLength)
-                break;
-        }
-        if (headerEnd == std::string::npos)
-        {
-            closeSock(s);
-            return;
-        }
-        std::string head = req.substr(0, headerEnd);
-        std::string body = req.substr(headerEnd + 4,
-                                      size_t(std::min<int64_t>(contentLength,
-                                                               int64_t(req.size() - headerEnd - 4))));
-        std::string method, target;
-        {
-            size_t sp1 = head.find(' '), sp2 = head.find(' ', sp1 + 1);
-            method = head.substr(0, sp1);
-            target = head.substr(sp1 + 1, sp2 - sp1 - 1);
-        }
-        std::string path = target, query;
-        size_t q = target.find('?');
-        if (q != std::string::npos)
-        {
-            path = target.substr(0, q);
-            query = target.substr(q + 1);
-        }
-        // POST De Formulario: Los Parametros Pueden Venir En El Cuerpo
-        std::string params = query;
-        if (method == "POST" && body.find('=') != std::string::npos &&
-            buscaCabecera(head, "multipart") == std::string::npos)
-        {
-            if (!params.empty())
-                params += "&";
-            params += body;
-        }
-
         auto send = [&](int code, const std::string &type, const std::string &data,
                         const std::string &extra = "")
         {
@@ -387,7 +434,58 @@ namespace m8ax
             send(code, "text/plain; charset=utf-8", data);
         };
 
-        // Clave Opcional De config.ini, Nunca Una Fija Del Firmware
+        // Primero Solo La Cabecera ( Tope 64 KB ). Antes Me Tragaba Hasta
+        // 66 MB Por Conexion Antes De Mirar Ni La Clave Ni De Donde Venia.
+        std::string req;
+        char buf[65536];
+        size_t headerEnd = std::string::npos;
+        while (req.size() < size_t(64) * 1024)
+        {
+            int n = int(recv(s, buf, sizeof buf, 0));
+            if (n <= 0)
+                break;
+            req.append(buf, size_t(n));
+            headerEnd = req.find("\r\n\r\n");
+            if (headerEnd != std::string::npos)
+                break;
+        }
+        if (headerEnd == std::string::npos)
+        {
+            closeSock(s);
+            return;
+        }
+        std::string head = req.substr(0, headerEnd);
+        std::string method, target;
+        {
+            size_t sp1 = head.find(' '), sp2 = head.find(' ', sp1 + 1);
+            if (sp1 == std::string::npos || sp2 == std::string::npos)
+                return text(400, "Peticion No Valida");
+            method = head.substr(0, sp1);
+            target = head.substr(sp1 + 1, sp2 - sp1 - 1);
+        }
+        std::string path = target, query;
+        size_t q = target.find('?');
+        if (q != std::string::npos)
+        {
+            path = target.substr(0, q);
+            query = target.substr(q + 1);
+        }
+        // Host De Casa Y, En Los POST, Origin O Referer De Mi Propia
+        // Pagina. Asi Una Web Maliciosa Que Visites No Puede Mandar
+        // Formularios A Mi Minero Ni Un Dominio De Fuera Apuntar A El.
+        // Sin Clave Sigue Valiendo En Tu Red, Como Siempre.
+        std::string host = cabecera(head, "Host");
+        if (!webHostValido(host, cfg_.webPort))
+            return text(403, "Host No Valido");
+        std::string origen = cabecera(head, "Origin");
+        if (origen.empty())
+            origen = cabecera(head, "Referer");
+        if (!origen.empty() && !webOrigenValido(origen, host, cfg_.webPort))
+            return text(403, "Origen No Valido");
+        if (method == "POST" && origen.empty())
+            return text(403, "Origen No Valido");
+        // Clave Opcional De config.ini, Nunca Una Fija Del Firmware.
+        // Se Mira Antes De Leer El Cuerpo, No Despues De 50 MB.
         if (!cfg_.webPassword.empty())
         {
             std::string auth;
@@ -404,6 +502,50 @@ namespace m8ax
                      "WWW-Authenticate: Basic realm=\"M8AX\"\r\n");
                 return;
             }
+        }
+        if (buscaCabecera(head, "Transfer-Encoding:") != std::string::npos)
+            return text(400, "Peticion No Valida");
+        int64_t contentLength = 0;
+        {
+            std::string cl = cabecera(head, "Content-Length");
+            if (!cl.empty())
+            {
+                char *fin = nullptr;
+                contentLength = std::strtoll(cl.c_str(), &fin, 10);
+                if (!fin || *fin || contentLength < 0)
+                    return text(400, "Peticion No Valida");
+            }
+        }
+        // Subir Ficheros Hasta 50 MB Como Siempre ( Mas El multipart ).
+        // Todo Lo Demas Cabe En 1 MB De Sobra: El Dibujo Son 19 KB.
+        int64_t topeCuerpo = path == "/u" ? int64_t(52) * 1024 * 1024
+                                          : int64_t(1024) * 1024;
+        if (contentLength > topeCuerpo)
+            return text(413, "Fichero Demasiado Grande ( Max 50 MB )");
+        if (buscaCabecera(head, "Expect:") != std::string::npos &&
+            buscaCabecera(head, "100-continue") != std::string::npos)
+        {
+            const char *ok = "HTTP/1.1 100 Continue\r\n\r\n";
+            ::send(s, ok, int(std::strlen(ok)), 0);
+        }
+        std::string body = req.substr(headerEnd + 4);
+        while (int64_t(body.size()) < contentLength)
+        {
+            int n = int(recv(s, buf, sizeof buf, 0));
+            if (n <= 0)
+                break;
+            body.append(buf, size_t(n));
+        }
+        if (int64_t(body.size()) > contentLength)
+            body.resize(size_t(contentLength));
+        // POST De Formulario: Los Parametros Pueden Venir En El Cuerpo
+        std::string params = query;
+        if (method == "POST" && body.find('=') != std::string::npos &&
+            buscaCabecera(head, "multipart") == std::string::npos)
+        {
+            if (!params.empty())
+                params += "&";
+            params += body;
         }
 
         // El Bloque De Estado En Un Solo Sitio: La Pagina Lo Pide A /estado Cada 2 s.
@@ -429,7 +571,13 @@ namespace m8ax
             static const char *NOCHE_TXT[3] = {"Noche: Off (Normal)",
                                                "Noche: Atenuada Al 25%",
                                                "Noche: Pantalla Apagada"};
-            char b[1024];
+            static const char *HORARIO_TXT[4] = {"", "Minar Todo El Tiempo",
+                                                 "Minar Por El Día De 8h A 20h",
+                                                 "Minar De 20h A 8h Por La Noche"};
+            int horario = state_.horario.load();
+            if (horario < 1 || horario > 3)
+                horario = 1;
+            char b[1536];
             snprintf(b, sizeof b,
                      "<b style='font-size:30px;color:#f7931a' id=hr>%s</b><br>"
                      "Pool %s:%d | Worker %s | %s<br>"
@@ -438,7 +586,8 @@ namespace m8ax
                      "Dificultad Pool %.6g | Sugerida %.6g | Plantillas %llu<br>"
                      "Modo Auto %s | Pantalla %d/50 | Pantalla %s | LEDs %s | "
                      "Brillo %d | Hilos %d - Motor SHA %s | "
-                     "<span id=nocheEstado>%s</span><br>"
+                     "<span id=nocheEstado>%s</span> | Horario: "
+                     "<span data-horario=%d>%s</span><br>"
                      "BTC $%.0f | Bloque %lld | %s %.1f C",
                      formatHashrate(stats_.hashrate.load()).c_str(),
                      htmlEsc(cfg_.pool).c_str(), cfg_.port,
@@ -459,7 +608,8 @@ namespace m8ax
                      state_.ledsOff.load() ? "Off" : "On",
                      state_.brightness.load(), threads_,
                      htmlEsc(engineName).c_str(),
-                     NOCHE_TXT[state_.nightMode.load() % 3], btc,
+                     NOCHE_TXT[state_.nightMode.load() % 3], horario,
+                     HORARIO_TXT[horario], btc,
                      (long long)height, htmlEsc(city).c_str(), temp);
             return std::string(b);
         };
@@ -539,6 +689,21 @@ namespace m8ax
             state_.log("M8AX - Web: Telegram/SSD Cada " + std::to_string(v) + " Minutos");
             return text(200, "Telegram/SSD Cada " + telegramMinutesText(v));
         }
+        if (path == "/horario" && method == "POST")
+        {
+            int v = std::atoi(param(params, "v").c_str());
+            if (v < 1 || v > 3)
+                return text(400, "Horario No Valido");
+            state_.horario = v;
+            // Se Graba En config.ini Igual Que Desde El Menu, Que Si
+            // Reinicia Siga Como Lo Dejo.
+            guardaHorarioEnConfig(cfg_.path, v);
+            static const char *HORARIO[4] = {"", "Minar Todo El Tiempo",
+                                             "Minar Por El Día De 8h A 20h",
+                                             "Minar De 20h A 8h Por La Noche"};
+            state_.log(std::string("M8AX - Web: Horario ") + HORARIO[v]);
+            return text(200, std::string("Horario: ") + HORARIO[v]);
+        }
         if (path == "/l" && method == "POST")
         {
             state_.screenOn = !state_.screenOn.load();
@@ -606,14 +771,14 @@ namespace m8ax
             std::string f = param(params, "f");
             if (f.size() == 6)
                 state_.msgBackground = uint32_t(std::strtoul(f.c_str(), nullptr, 16));
-            if (state_.screen.load() != 48)
+            if (state_.screen.load() != 49)
             {
                 state_.msgPrevScreen = state_.screen.load();
                 state_.msgPrevAuto = state_.autoMode.load();
             }
             state_.msgHay = true;
             state_.autoMode = false;
-            state_.screen = 48;
+            state_.screen = 49; // Mensaje, Tras Las Simulaciones
             state_.log("M8AX - Mensaje Dibujado Recibido Desde La Web");
             return text(200, "OK");
         }
@@ -759,7 +924,9 @@ namespace m8ax
              "function refrescaEstado(){var g=++estadoGen;"
              "fetch('/estado',{cache:'no-store'}).then(r=>r.text()).then(t=>{"
              "if(g!==estadoGen)return;var e=document.getElementById('estado');"
-             "if(e)e.innerHTML=t}).catch(function(){})}"
+             "if(e)e.innerHTML=t;var he=document.querySelector('[data-horario]');"
+             "var hs=document.getElementById('horarioSel');"
+             "if(he&&hs)hs.value=he.dataset.horario}).catch(function(){})}"
              "function pulsa(u,b){fetch(u,{method:'POST',body:b||'',cache:'no-store'})"
              ".then(r=>r.text()).then(t=>{document.getElementById('estadoWeb')"
              ".textContent=t;refrescaEstado()}).catch(()=>{document.getElementById('estadoWeb')"
@@ -779,7 +946,21 @@ namespace m8ax
              "<a class=b href=/consola target=_blank>Ver Consola</a><br>"
              "Brillo <input type=range min=10 max=255 value=" +
              std::to_string(state_.brightness.load()) +
-             " oninput=\"pulsa('/b','v='+this.value)\"></div>";
+             " oninput=\"pulsa('/b','v='+this.value)\"><br>Horario De Minar "
+             "<select id=horarioSel onchange=\"pulsa('/horario','v='+this.value)\">";
+        {
+            static const char *HORARIO_OPC[4] = {"", "Minar Todo El Tiempo",
+                                                 "Minar Por El Día De 8h A 20h",
+                                                 "Minar De 20h A 8h Por La Noche"};
+            for (int v = 1; v <= 3; v++)
+            {
+                snprintf(b, sizeof b, "<option value=%d%s>%s</option>", v,
+                         v == state_.horario.load() ? " selected" : "",
+                         HORARIO_OPC[v]);
+                h += b;
+            }
+        }
+        h += "</select></div>";
         bool botOk = !cfg_.telegramToken.empty() && !cfg_.telegramChatId.empty();
         h += "<div class=m>Enviar A Telegram / SSD Cada<br>";
         h += botOk ? "Telegram: Configurado" : "Telegram: No Configurado ( Solo SSD )";

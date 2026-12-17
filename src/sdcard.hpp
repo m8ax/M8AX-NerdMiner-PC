@@ -37,5 +37,4 @@ namespace m8ax
     private:
         std::string exeDir_;
     };
-
 }

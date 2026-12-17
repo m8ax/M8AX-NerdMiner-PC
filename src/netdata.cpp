@@ -3,6 +3,7 @@
 #include "telegram.hpp"
 #include <random>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -631,6 +632,77 @@ namespace m8ax
         }
     }
 
+    // Salida Y Puesta De Sol Como Mi calcSol() Del Firmware, Calculado
+    // Aqui. Antes Venian De Open-Meteo Y Salia Un Minuto Distinto Que
+    // En La CYD, Y Eso No Puede Ser.
+    static bool calcSolM8AX(double lat, double lng, int utcOffset,
+                            std::string &sale, std::string &pone)
+    {
+        const double D2R = 3.141592653589793 / 180.0;
+        const double R2D = 180.0 / 3.141592653589793;
+        std::time_t t = std::time(nullptr);
+        std::tm ti{};
+#ifdef _WIN32
+        localtime_s(&ti, &t);
+#else
+        localtime_r(&t, &ti);
+#endif
+        int year = ti.tm_year + 1900, month = ti.tm_mon + 1, day = ti.tm_mday;
+        int a = (14 - month) / 12;
+        int y = year + 4800 - a;
+        int m = month + 12 * a - 3;
+        double jd = day + (153 * m + 2) / 5 + 365.0 * y + y / 4 - y / 100 +
+                    y / 400 - 32045;
+        double T = (jd - 2451545.0) / 36525.0;
+        double L0 = std::fmod(280.46646 + T * (36000.76983 + T * 0.0003032), 360.0);
+        double M = 357.52911 + T * (35999.05029 - 0.0001537 * T);
+        double e = 0.016708634 - T * (0.000042037 + 0.0000001267 * T);
+        double Mr = M * D2R;
+        double C = std::sin(Mr) * (1.914602 - T * (0.004817 + 0.000014 * T)) +
+                   std::sin(2 * Mr) * (0.019993 - 0.000101 * T) +
+                   0.000289 * std::sin(3 * Mr);
+        double omega = 125.04 - 1934.136 * T;
+        double appLong = L0 + C - 0.00569 - 0.00478 * std::sin(omega * D2R);
+        double seconds = 21.448 - T * (46.815 + T * (0.00059 - T * 0.001813));
+        double eps = 23.0 + (26.0 + seconds / 60.0) / 60.0 +
+                     0.00256 * std::cos(omega * D2R);
+        double decl = std::asin(std::sin(eps * D2R) * std::sin(appLong * D2R));
+        double yy = std::tan(eps / 2.0 * D2R);
+        yy = yy * yy;
+        double L0r = L0 * D2R;
+        double eot = 4.0 * R2D *
+                     (yy * std::sin(2 * L0r) - 2 * e * std::sin(Mr) +
+                      4 * e * yy * std::sin(Mr) * std::cos(2 * L0r) -
+                      0.5 * yy * yy * std::sin(4 * L0r) -
+                      1.25 * e * e * std::sin(2 * Mr));
+        double cosH = std::cos(90.833 * D2R) /
+                          (std::cos(lat * D2R) * std::cos(decl)) -
+                      std::tan(lat * D2R) * std::tan(decl);
+        if (cosH > 1 || cosH < -1)
+            return false; // Noche O Dia Polar, Como En Mi Firmware
+        double H = std::acos(cosH) * R2D / 15.0;
+        double noon = (720.0 - 4.0 * lng - eot) / 60.0;
+        auto hora = [](double th)
+        {
+            th = std::fmod(th, 24.0);
+            if (th < 0)
+                th += 24.0;
+            int hh = int(th);
+            int mi = int((th - hh) * 60.0 + 0.5);
+            if (mi >= 60)
+            {
+                mi = 0;
+                hh = (hh + 1) % 24;
+            }
+            char b[16];
+            snprintf(b, sizeof b, "%02d:%02d", hh, mi);
+            return std::string(b);
+        };
+        sale = hora(noon - H + utcOffset);
+        pone = hora(noon + H + utcOffset);
+        return true;
+    }
+
     void NetDataService::fetchWeather()
     {
         // Localidad Como En Mi Firmware, Automatica: ipify Para La IP Publica,
@@ -853,11 +925,18 @@ namespace m8ax
             p = body.find('T', p);
             return p == std::string::npos ? std::string() : body.substr(p + 1, 5);
         };
-        std::string sr = hhmm("\"sunrise\""), ss = hhmm("\"sunset\"");
-        if (!sr.empty())
-            data_.sunrise = sr;
-        if (!ss.empty())
-            data_.sunset = ss;
+        (void)hhmm;
+        {
+            std::string sr, ss;
+            int off = utcOffset != 999 ? utcOffset : data_.utcOffsetHours;
+            if (off == 999)
+                off = 0;
+            if (calcSolM8AX(lat, lon, off, sr, ss))
+            {
+                data_.sunrise = sr;
+                data_.sunset = ss;
+            }
+        }
         data_.online = true;
         char wxLog[256];
         snprintf(wxLog, sizeof wxLog,
@@ -1025,7 +1104,9 @@ namespace m8ax
             char tb[32];
             if (data_.weatherOk)
             {
-                snprintf(tb, sizeof tb, "%.1fC", data_.temperature);
+                snprintf(tb, sizeof tb, "%+d\xC2\xB0"
+                                        "C",
+                         int(std::lround(data_.temperature)));
                 d.temperatureText = tb;
             }
             if (!data_.sunrise.empty() && !data_.sunset.empty())
@@ -1130,5 +1211,4 @@ namespace m8ax
             lastTelegram_ = now;
         }
     }
-
 }

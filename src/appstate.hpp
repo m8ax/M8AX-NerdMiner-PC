@@ -23,6 +23,7 @@ namespace m8ax
         std::atomic<bool> ledsOff{false};        // POST /led, El Indicador En PC
         std::atomic<int> nightMode{0};           // POST /n: 0 No, 1 Al 25%, 2 Apagada
         std::atomic<int> brightness{255};        // POST /b: De 10 A 255
+        std::atomic<int> horario{1};             // 1 Todo El Tiempo, 2 Dia 8-20, 3 Noche 20-8
         // Cartelito Modo Auto 1,5 s Al Pulsarlo, Que Si No No Sabes Si Ha Entrado.
         // Reloj Monotono, Que No Salta Si Windows Ajusta La Hora.
         std::atomic<int64_t> autoCartelHastaMs{0};
@@ -47,7 +48,7 @@ namespace m8ax
         std::atomic<uint64_t> ramLibreMB{0};
         std::atomic<uint64_t> ramTotalMB{0};
 
-        // Mensaje Dibujado Desde La Web ( Pantalla 48 ): 160x120, Paleta De 16
+        // Mensaje Dibujado Desde La Web ( Pantalla 49 ): 160x120, Paleta De 16
         static constexpr int MSG_W = 160, MSG_H = 120;
         std::mutex msgMutex;
         std::vector<uint8_t> msgPixels; // Indices 0..15, El 0 Es Vacio

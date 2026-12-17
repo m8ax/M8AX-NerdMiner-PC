@@ -445,6 +445,37 @@ namespace m8ax
         return "";
     }
 
+    bool esRechazoDificultadBaja(const std::string &line)
+    {
+        JsonVal top;
+        std::string texto = line;
+        if (parseTopJson(line, top))
+        {
+            const JsonVal *err = top.find("error");
+            if (err && err->type == JsonVal::Arr && !err->arr.empty())
+            {
+                long long code = 0;
+                if (jsonValToInt(err->arr[0], code) && code == 23)
+                    return true;
+            }
+            if (err && err->type == JsonVal::Obj)
+            {
+                const JsonVal *c = err->find("code");
+                long long code = 0;
+                if (c && jsonValToInt(*c, code) && code == 23)
+                    return true;
+            }
+            texto = describePoolError(err);
+        }
+        std::string low = texto;
+        for (char &ch : low)
+            ch = char(std::tolower((unsigned char)ch));
+        return low.find("low difficulty") != std::string::npos ||
+               low.find("difficulty too low") != std::string::npos ||
+               low.find("dificultad baja") != std::string::npos ||
+               low.find("dificultad demasiado baja") != std::string::npos;
+    }
+
     bool parseStratumResponseId(const std::string &line, int &id,
                                 std::string &error)
     {
@@ -692,12 +723,7 @@ namespace m8ax
         if (!GetProcessAffinityMask(GetCurrentProcess(), &mascaraProceso, &mascaraSistema) ||
             mascaraProceso == 0)
             return {};
-        struct Fisico
-        {
-            int eficiencia; // En CPUs Hibridas, Los Nucleos Fuertes Valen Mas Para Minar
-            std::vector<int> logicos;
-        };
-        std::vector<Fisico> fisicos;
+        std::vector<NucleoFisico> fisicos;
         bool visto[sizeof(DWORD_PTR) * 8] = {};
         const char *p = bufer.data();
         const char *fin = bufer.data() + bytes;
@@ -714,7 +740,7 @@ namespace m8ax
                 // Prefiero No Fijar Nada A Fijar Mal.
                 if (nucleo.GroupCount != 1 || nucleo.GroupMask[0].Group != 0)
                     return {};
-                Fisico fisico{int(nucleo.EfficiencyClass), {}};
+                NucleoFisico fisico{int(nucleo.EfficiencyClass), {}};
                 DWORD_PTR mascara = DWORD_PTR(nucleo.GroupMask[0].Mask) & mascaraProceso;
                 for (int bit = 0; bit < int(sizeof(DWORD_PTR) * 8); bit++)
                 {
@@ -732,27 +758,35 @@ namespace m8ax
         }
         if (fisicos.empty())
             return {};
-        std::stable_sort(fisicos.begin(), fisicos.end(),
-                         [](const Fisico &a, const Fisico &b)
-                         { return a.eficiencia > b.eficiencia; });
-        // Primero El Primer Logico De Cada Fisico, Luego El Segundo, El
-        // Hyperthread, De Cada Fisico. Y Asi.
-        std::vector<int> orden;
-        for (size_t pos = 0;; pos++)
+        return ordenNucleosMineros(std::move(fisicos));
+    }
+
+    // Que Windows No Me Frene Este Hilo Por Estar La Ventana Escondida:
+    // En CPUs Hibridas, Lo Que No Se Ve Lo Manda A Los Nucleos Flojos Y
+    // A Menos Velocidad, Y Minimizado Se Cae El Hashrate. Se Lo Digo
+    // Hilo A Hilo, No Solo Al Proceso, Que Es Lo Que Me Faltaba. En
+    // Dinamico, Que En Windows Viejos La Funcion No Existe.
+    static void queHiloNoMeFrenen(HANDLE hilo)
+    {
+        struct FrenosDeWindows
         {
-            bool alguno = false;
-            for (const Fisico &fisico : fisicos)
-            {
-                if (pos < fisico.logicos.size())
-                {
-                    orden.push_back(fisico.logicos[pos]);
-                    alguno = true;
-                }
-            }
-            if (!alguno)
-                break;
-        }
-        return orden;
+            ULONG version;
+            ULONG controlMask;
+            ULONG stateMask;
+        };
+        const int ThreadPowerThrottlingMio = 3;
+        typedef BOOL(WINAPI * SetThreadInformationFn)(HANDLE, int, LPVOID, DWORD);
+        static SetThreadInformationFn setInfo = []() -> SetThreadInformationFn
+        {
+            HMODULE k32 = GetModuleHandleA("kernel32.dll");
+            return k32 ? (SetThreadInformationFn)GetProcAddress(
+                             k32, "SetThreadInformation")
+                       : nullptr;
+        }();
+        if (!setInfo)
+            return;
+        FrenosDeWindows frenos{1, 0x1, 0}; // Controlado Por Mi, Freno Quitado
+        setInfo(hilo, ThreadPowerThrottlingMio, &frenos, sizeof(frenos));
     }
 #endif
 
@@ -787,28 +821,36 @@ namespace m8ax
         netThread_ = std::thread(&StratumMiner::netLoop, this);
         statsThread_ = std::thread(&StratumMiner::statsLoop, this);
 #ifdef _WIN32
-        const std::vector<int> ordenNucleos = ordenNucleosParaMineros();
+        ordenNucleos_ = ordenNucleosParaMineros();
 #endif
         for (int i = 0; i < threadCount_; i++)
-        {
             workers_.emplace_back(&StratumMiner::workerLoop, this, i);
+        reaplicaPrioridadMineros();
+    }
+
+    void StratumMiner::reaplicaPrioridadMineros()
+    {
 #ifdef _WIN32
+        if (!running_)
+            return;
+        for (size_t i = 0; i < workers_.size(); i++)
+        {
+            HANDLE hilo = (HANDLE)workers_[i].native_handle();
             // Mis Hilos Mineros A Prioridad Base 5, Como Prime95: Si Uso El PC
             // Para Otra Cosa, El Minero Cede Y No Me Lo Deja Inutilizable, Y Si No
-            // Hay Nada Mas, Minan A Tope Igual. Que Minimizado No Lo Frene Windows
-            // Es Por El Aviso Que Doy Al Arrancar En El main, No Por Esto.
-            SetThreadPriority((HANDLE)workers_.back().native_handle(),
-                              THREAD_PRIORITY_BELOW_NORMAL);
-            // Cada Hilo Fijo A Su Nucleo, Como Hace Cpuminer: Si Windows Los Va
-            // Moviendo De Nucleo En Nucleo Se Pierde Cache Y Se Nota. Primero Los
-            // Fisicos Y Luego Los Hyperthread, Que Fijar A Los Logicos Seguidos
-            // Metia Dos Hilos En El Mismo Fisico Y Dejaba Otro Sin Minar. Si Hay
-            // Mas Hilos Que Logicos, O No He Podido Leer La Topologia, No Fijo Nada.
-            if (threadCount_ <= int(ordenNucleos.size()))
-                SetThreadAffinityMask((HANDLE)workers_.back().native_handle(),
-                                      DWORD_PTR(1) << ordenNucleos[i]);
-#endif
+            // Hay Nada Mas, Minan A Tope Igual.
+            SetThreadPriority(hilo, THREAD_PRIORITY_BELOW_NORMAL);
+            // Cada Hilo Fijo A Su Nucleo: Si Windows Los Va Moviendo De Nucleo
+            // En Nucleo Se Pierde Cache Y Se Nota. Primero Un Hilo En Cada
+            // Fisico, Los Fuertes Antes Que Los Flojos, Y Los Hyperthread Al
+            // Final. Si Hay Mas Hilos Que Logicos, O No He Podido Leer La
+            // Topologia, No Fijo Nada.
+            if (threadCount_ <= int(ordenNucleos_.size()) &&
+                i < ordenNucleos_.size())
+                SetThreadAffinityMask(hilo, DWORD_PTR(1) << ordenNucleos_[i]);
+            queHiloNoMeFrenen(hilo);
         }
+#endif
     }
 
     void StratumMiner::stop()
@@ -1091,8 +1133,11 @@ namespace m8ax
 
     std::vector<std::string> subscribeUserAgents()
     {
+        // Primero Mi Nombre Largo De Siempre. Si La Pool No Lo Coge,
+        // El De Reserva Sin Barra Ni Caracteres Raros, Que Hay Pools
+        // Que Con Eso No Dejan Minar.
         return {"NerdMinerV2-MvIiIaX.M8AX-----YouTube.Com-BARRA-M8AX/V10.03.77",
-                "NerdMinerV2/V10.03.77"};
+                "NerdMinerV2M8AXPC"};
     }
 
     bool StratumMiner::trySubscribe(const std::string &ua, std::string &buffer,
@@ -1180,7 +1225,7 @@ namespace m8ax
         {
             // Como En Mi Firmware: Primero Subscribe Id=1 Y Espero Su Respuesta,
             // Luego Autorizo. Si Mi Nombre Largo No Entra, Reintento Con TCP
-            // Nuevo Y NerdMinerV2/<Version>.
+            // Nuevo Y NerdMinerV2M8AXPC, Sin Barra.
             std::string buffer, line;
             bool subOk = false;
             bool tcpFailed = false;
@@ -1210,7 +1255,11 @@ namespace m8ax
                     // De Otra Sesion Y Otro Extranonce.
                     std::lock_guard<std::mutex> lk(jobMutex_);
                     job_.valid = false;
+                    prevJob_.valid = false;
                     job_.seq = ++jobSeq_;
+                    // Conexion Nueva, Suelo Nuevo: El Aprendido En Otra
+                    // Sesion O Pool No Tiene Por Que Valer Aqui.
+                    submitDiffFloor_ = 0;
                 }
                 logDiag("TCP Conectado A " + cfg_.pool + ":" +
                         std::to_string(cfg_.port) +
@@ -1479,6 +1528,12 @@ namespace m8ax
                 std::lock_guard<std::mutex> lk(jobMutex_);
                 job.seq = ++jobSeq_;
                 stats_.templates++;
+                // Con clean_jobs=false La Pool Sigue Aceptando Shares
+                // Del Job Anterior: Me Lo Guardo. Con true, Fuera.
+                if (!nj.cleanJobs && job_.valid && job_.jobId != job.jobId)
+                    prevJob_ = job_;
+                else if (nj.cleanJobs)
+                    prevJob_.valid = false;
                 job_ = job;
             }
             {
@@ -1658,12 +1713,7 @@ namespace m8ax
                     // Duplicado O Que. Y Si Es Dificultad Baja, Lo Aprendo: Doblo Mi
                     // Suelo De Envio Para No Seguir Mandando Shares Que La
                     // Pool Va A Tirar.
-                    std::string low = line;
-                    for (char &ch : low)
-                        ch = char(std::tolower((unsigned char)ch));
-                    bool lowDiff = low.find("low") != std::string::npos ||
-                                   low.find("difficulty") != std::string::npos ||
-                                   low.find("dificultad") != std::string::npos;
+                    bool lowDiff = esRechazoDificultadBaja(line);
                     logDiag("<- Share Rechazado id=" + std::to_string(id) +
                                 " Rechazados=" + std::to_string(stats_.sharesRejected.load()) +
                                 " Motivo Pool: " + line.substr(0, 300),
@@ -1701,11 +1751,14 @@ namespace m8ax
         // Saldrian Mal.
         if (!subscribeDone_.load())
             return;
-        // Job Ya Sustituido Por Otro Notify ( clean_jobs ): Ese Share La Pool
-        // Lo Tiraria Como Viejo. No Se Envia Ni Cuenta Como Enviado.
+        // Job Viejo De Verdad: Ni El Actual Ni El Anterior Que La Pool
+        // Dejo Vivo Con clean_jobs=false. Ese No Se Envia Ni Cuenta.
         {
             std::lock_guard<std::mutex> lk(jobMutex_);
-            if (job_.valid && job_.jobId != job.jobId)
+            if (job_.valid &&
+                !shareJobAceptable(job_.jobId,
+                                   prevJob_.valid ? prevJob_.jobId : "",
+                                   job.jobId))
                 return;
         }
         // Ni Duplicados: Mismo Job, Extranonce2 Y Nonce Solo Sale Una Vez.
@@ -1722,11 +1775,11 @@ namespace m8ax
         // Share ( Sugerencia Nueva O Suelo Aprendido ), No Se Manda A Morir.
         if (shareDiff < effectiveSubmitDifficulty())
             return;
-        const int en2Size = extranonce2Size_.load();
+        const int en2Size = std::clamp(extranonce2Size_.load(), 0, 16);
         const std::string user = userName();
         uint8_t en2[16] = {0};
-        for (int i = 0; i < en2Size && i < 16; i++)
-            en2[i] = uint8_t(extranonce2 >> (8 * (en2Size - 1 - i)));
+        for (int i = 0; i < en2Size; i++)
+            en2[i] = extranonce2Byte(extranonce2, en2Size, i);
         uint8_t nt[4] = {uint8_t(ntime >> 24), uint8_t(ntime >> 16),
                          uint8_t(ntime >> 8), uint8_t(ntime)};
         uint8_t nn[4] = {uint8_t(nonce >> 24), uint8_t(nonce >> 16),
@@ -1780,13 +1833,13 @@ namespace m8ax
                 std::lock_guard<std::mutex> lk(extranonceMutex_);
                 en1Hex = extranonce1Hex_;
             }
-            const int en2Size = extranonce2Size_.load();
+            const int en2Size = std::clamp(extranonce2Size_.load(), 0, 16);
             auto en1 = hexToBytes(en1Hex);
             std::vector<uint8_t> coinbase;
             coinbase.insert(coinbase.end(), job.coinbase1.begin(), job.coinbase1.end());
             coinbase.insert(coinbase.end(), en1.begin(), en1.end());
             for (int i = 0; i < en2Size; i++)
-                coinbase.push_back(uint8_t(extranonce2 >> (8 * (en2Size - 1 - i))));
+                coinbase.push_back(extranonce2Byte(extranonce2, en2Size, i));
             coinbase.insert(coinbase.end(), job.coinbase2.begin(), job.coinbase2.end());
             uint8_t root[32];
             sha256d(coinbase.data(), coinbase.size(), root);
@@ -1865,20 +1918,25 @@ namespace m8ax
                 }
                 for (int i = 0; i < kChunk; i++)
                     nonces[i] = nonce + uint32_t(i * threadCount_);
-                hashHeaderNonces(engine_, core, nonces, kChunk, hashes);
-                for (int i = 0; i < kChunk; i++)
+                // Escaneo Con Corte Temprano: Solo Vuelven Los Que Pasan
+                // El Umbral, Los Demas Ni Terminan El Segundo Hash.
+                int candIdx[kChunk];
+                int nCand = scanHeaderNonces(engine_, core, nonces, kChunk,
+                                             threshold, candIdx, hashes);
+                for (int c = 0; c < nCand; c++)
                 {
-                    uint64_t top = hashTop64(hashes[i]);
+                    int i = candIdx[c];
+                    uint64_t top = hashTop64(hashes[c]);
                     if (top < threshold ||
                         (top == threshold &&
-                         hashMeetsDifficulty(hashes[i], job.difficulty)))
+                         hashMeetsDifficulty(hashes[c], job.difficulty)))
                     {
-                        double diff = double(hashDifficulty(hashes[i]));
+                        double diff = double(hashDifficulty(hashes[c]));
                         // Mi Share De 32 Bits, Como En Mi Firmware: Hash[29]==0 Y
                         // Hash[28]==0. Solo Suma Si La Pool Lo Acepta, Como Mi Shares++ De La
                         // Placa.
                         submitShare(job, extranonce2, job.ntime, nonces[i], diff,
-                                    hashes[i][29] == 0 && hashes[i][28] == 0);
+                                    hashes[c][29] == 0 && hashes[c][28] == 0);
                     }
                 }
                 nonce += uint32_t(kChunk * threadCount_);

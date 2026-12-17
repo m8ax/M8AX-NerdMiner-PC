@@ -9,6 +9,7 @@
 #include "config.hpp"
 #include "appstate.hpp"
 #include "images.hpp"
+#include "webserver.hpp"
 #include <chrono>
 #include <vector>
 #include <filesystem>
@@ -123,6 +124,46 @@ namespace m8ax
                   selectShaEngine("auto", nada) == ShaEngine::Scalar);
             check("Forzar escalar se respeta",
                   selectShaEngine("escalar", cpu) == ShaEngine::Scalar);
+            // Escaneo Con Corte Temprano: Ni Un Candidato Perdido Ni Uno
+            // Inventado, Y El Hash Del Candidato Entero E Identico.
+            {
+                uint32_t ns[130];
+                uint8_t ref[130][32];
+                for (int i = 0; i < 130; i++)
+                    ns[i] = uint32_t(i) * 2654435761u;
+                hashHeaderNonces(ShaEngine::Scalar, core, ns, 130, ref);
+                for (double diff : {0.00015, 0.03, 1.0, 100.0, 1e-9})
+                {
+                    uint64_t thr = difficultyThreshold(diff);
+                    for (ShaEngine e : {ShaEngine::Scalar, ShaEngine::Sse2x4,
+                                        ShaEngine::Avx2x8, ShaEngine::ShaNi})
+                    {
+                        if (!shaEngineAvailable(e, cpu))
+                            continue;
+                        int candIdx[130];
+                        uint8_t candHash[130][32];
+                        int nc = scanHeaderNonces(e, core, ns, 130, thr,
+                                                  candIdx, candHash);
+                        bool ok = true;
+                        int esperado = 0;
+                        for (int i = 0; i < 130; i++)
+                            if (hashTop64(ref[i]) <= thr)
+                                esperado++;
+                        if (nc != esperado)
+                            ok = false;
+                        for (int c = 0; c < nc && ok; c++)
+                            if (candIdx[c] < 0 || candIdx[c] >= 130 ||
+                                memcmp(candHash[c], ref[candIdx[c]], 32) != 0 ||
+                                hashTop64(candHash[c]) > thr)
+                                ok = false;
+                        char name[80];
+                        snprintf(name, sizeof name,
+                                 "Escaneo %s diff %g = completo",
+                                 shaEngineName(e), diff);
+                        check(name, ok);
+                    }
+                }
+            }
         }
 
         check("55.12 KH/s", formatHashrate(55120) == "55.12 KH/s");
@@ -141,7 +182,11 @@ namespace m8ax
         check("Telegram clamp maximo 1440", clampTelegramMinutes(9999) == 1440);
         check("Telegram 120 se queda", clampTelegramMinutes(120) == 120);
         check("Romanos 2026", romanNumerals(2026) == "MMXXVI");
-        check("Factorizacion 360", factorizeText(360) == "2 x 2 x 2 x 3 x 3 x 5");
+        check("Factorizacion 360", factorizeText(360) == "2e3 * 3e2 * 5");
+        check("Factorizacion primo", factorizeText(97) == "97 ( PRIMO )");
+        check("Luna exacta 16/12/2026 23:37:40 CET = 47.146",
+              lunaPorcentajeExacto(1797460660) > 47.1455 &&
+                  lunaPorcentajeExacto(1797460660) < 47.1465);
         {
             TelegramData d;
             d.nowEpoch = 1765713600; // Fecha Fija, Para Que Salga Siempre Igual
@@ -175,6 +220,10 @@ namespace m8ax
             check("Telegram SSD no MicroSD",
                   msg.find("Espacio Libre En El SSD") != std::string::npos &&
                       msg.find("MicroSD") == std::string::npos);
+            check("Telegram Hace tras F.C.FW",
+                  msg.find(" | Hace - ") != std::string::npos);
+            check("Telegram Luna exacta",
+                  msg.find("Luna Ilu. Al - ") != std::string::npos);
             check("Telegram sin temp CPU inventada",
                   msg.find("Temp. De CPU") == std::string::npos);
             printf("       mensaje Telegram: %zu caracteres\n", msg.size());
@@ -213,6 +262,20 @@ namespace m8ax
             std::vector<SdCard::Entry> entries;
             check("SD lista logs", sd.list("", entries) && !entries.empty());
             check("SD no se sale de la carpeta", sd.resolve("../fuera").empty());
+            // p=. No Borra Los Logs, Y Un %FF No Tumba Nada.
+            check("SD p=. no borra la raiz", !sd.removePath(".") &&
+                                                 !sd.removePath("./") &&
+                                                 !sd.removePath("M8AX-2026/..") &&
+                                                 sd.list("", entries));
+            std::string roto = std::string("\xff", 1);
+            std::string leido;
+            check("SD UTF-8 roto no tumba",
+                  sd.resolve(roto).empty() && !sd.readFile(roto, leido) &&
+                      !sd.removePath(roto));
+            check("SD escribe y borra fichero suyo",
+                  sd.writeFile("Uploads/prueba.txt", "hola") &&
+                      sd.readFile("Uploads/prueba.txt", leido) &&
+                      leido == "hola" && sd.removePath("Uploads/prueba.txt"));
             check("Espacio libre dice SSD",
                   sd.espacioTexto().find("Espacio Libre En El SSD") == 0);
             std::filesystem::remove_all(tmp);
@@ -375,9 +438,10 @@ namespace m8ax
                       ledPantallaNormal(17) && ledPantallaNormal(40) &&
                       ledPantallaNormal(45) && ledPantallaNormal(46) &&
                       ledPantallaNormal(47) && ledPantallaNormal(48) &&
+                      ledPantallaNormal(49) &&
                       !ledPantallaNormal(4) && !ledPantallaNormal(7) &&
                       !ledPantallaNormal(18) && !ledPantallaNormal(19) &&
-                      !ledPantallaNormal(49));
+                      !ledPantallaNormal(50));
             // En Juego Va A Tope Aunque Sea De Noche, Como digitalWrite En La Placa.
             {
                 LedController led;
@@ -448,14 +512,14 @@ namespace m8ax
         }
 
         // Subscribe: Primero El Nombre Largo, Si No Entra Un Reintento Con
-        // NerdMinerV2/<Version>.
+        // NerdMinerV2M8AXPC, Sin Barra.
         {
             const std::vector<std::string> uas = subscribeUserAgents();
             check("Nombre subscribe primero el original con BARRA",
                   uas.size() == 2 &&
                       uas[0] == "NerdMinerV2-MvIiIaX.M8AX-----YouTube.Com-BARRA-M8AX/V10.03.77");
-            check("Nombre subscribe reintento NerdMinerV2",
-                  uas.size() == 2 && uas[1] == "NerdMinerV2/V10.03.77");
+            check("Nombre subscribe reintento sin barra",
+                  uas.size() == 2 && uas[1] == "NerdMinerV2M8AXPC");
         }
 
         {
@@ -578,6 +642,60 @@ namespace m8ax
                       !navidadHorario(12, 24, 21, 30) && !navidadHorario(12, 24, 20, 0) &&
                       navidadHorario(1, 2, 0, 30) && !navidadHorario(12, 24, 18, 30));
         }
+
+        // Revision Claude: clean_jobs, Suelo, Extranonce Largo, Web.
+        check("clean_jobs=false deja share anterior",
+              shareJobAceptable("job2", "job1", "job1") &&
+                  shareJobAceptable("job2", "job1", "job2") &&
+                  !shareJobAceptable("job2", "", "job1") &&
+                  !shareJobAceptable("job2", "job1", "job0"));
+        check("Rechazo dificultad baja por codigo 23",
+              esRechazoDificultadBaja(
+                  "{\"id\":4,\"result\":false,\"error\":[23,\"Low difficulty share\",null]}"));
+        check("Not allowed no es dificultad baja",
+              !esRechazoDificultadBaja(
+                  "{\"id\":4,\"result\":false,\"error\":[21,\"Job not found, not allowed\",null]}") &&
+                  !esRechazoDificultadBaja(
+                      "{\"id\":4,\"result\":false,\"error\":[20,\"Difficulty is fine\",null]}"));
+        check("Extranonce2 de 8 bytes sin desplazar de mas",
+              extranonce2Byte(0x11223344u, 8, 0) == 0 &&
+                  extranonce2Byte(0x11223344u, 8, 3) == 0 &&
+                  extranonce2Byte(0x11223344u, 8, 4) == 0x11 &&
+                  extranonce2Byte(0x11223344u, 8, 7) == 0x44 &&
+                  extranonce2Byte(0x11223344u, 4, 0) == 0x11);
+        check("Web Host de casa si, dominio de fuera no",
+              webHostValido("192.168.1.50:8080", 8080) &&
+                  webHostValido("localhost:8080", 8080) &&
+                  webHostValido("MI-PC:8080", 8080) &&
+                  webHostValido("mi-pc.local:8080", 8080) &&
+                  !webHostValido("malicioso.example.com:8080", 8080) &&
+                  !webHostValido("192.168.1.50:9999", 8080));
+        check("Web Origin propio si, ajeno no",
+              webOrigenValido("http://192.168.1.50:8080", "192.168.1.50:8080",
+                              8080) &&
+                  !webOrigenValido("https://malicioso.example.com",
+                                   "192.168.1.50:8080", 8080));
+        check("Animo condicion del firmware",
+              animoToca(10031977u, 20, 16) && !animoToca(10031978u, 20, 16) &&
+                  !animoToca(0u, 21, 16) && !animoToca(0u, 19, 16) &&
+                  !animoToca(0u, 20, 17));
+        // Reparto De Nucleos: En Un Hibrido Tipo 12300H ( 4 P Con
+        // Hyperthread Y 8 E ), Primero Los P, Luego Los E Enteros Y
+        // Los Hyperthread Al Final. Con 14 Hilos Quedan Fuera Dos
+        // Hyperthread, Que Es Lo Que Deja El PC Usable.
+        check("Nucleos hibrido 4P+8E: P, E enteros, hyperthread",
+              ordenNucleosMineros({{1, {0, 1}}, {1, {2, 3}}, {1, {4, 5}}, {1, {6, 7}}, {0, {8}}, {0, {9}}, {0, {10}}, {0, {11}}, {0, {12}}, {0, {13}}, {0, {14}}, {0, {15}}}) ==
+                  std::vector<int>({0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14,
+                                    15, 1, 3, 5, 7}));
+        // Sin Hibrido, Como Mi 10210U: Fisicos Primero Y Luego
+        // Hyperthread, Igual Que Antes De Todo Esto.
+        check("Nucleos no hibrido: fisicos y luego hyperthread",
+              ordenNucleosMineros(
+                  {{0, {0, 1}}, {0, {2, 3}}, {0, {4, 5}}, {0, {6, 7}}}) ==
+                  std::vector<int>({0, 2, 4, 6, 1, 3, 5, 7}));
+        check("Nucleos sin topologia: orden vacio",
+              ordenNucleosMineros({}).empty() &&
+                  ordenNucleosMineros({{0, {3}}}) == std::vector<int>({3}));
 
         printf(failures == 0 ? "\nSELFTEST OK - todo correcto\n"
                              : "\nSELFTEST FALLO - %d pruebas mal\n",

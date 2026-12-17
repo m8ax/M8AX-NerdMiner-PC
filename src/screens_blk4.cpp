@@ -1,6 +1,7 @@
-// M8AX - Pantallas 40 A 49, Como En Mi Firmware ( Esp23_2432s028r.cpp )
+// M8AX - Pantallas 40 A 50, Como En Mi Firmware ( Esp23_2432s028r.cpp )
 // 40 Dado/Moneda, 41 Notas, 42 Calculadora, 43 Simon, 44 Conecta 4,
-// 45 QR, 46 Gracias, 47 Cine MSX, 48 Mensaje, 49 SOS.
+// 45 QR, 46 Gracias, 47 Cine MSX, 48 Simulaciones ( En screens.cpp ),
+// 49 Mensaje, 50 SOS.
 // Coordenadas, Colores, Textos Y Logica Como Los Tenia. Lo Que Se Tocaba
 // Con El Dedo Ahora Va Con Raton Y Teclado. Se Repinta Todo Cada Frame;
 // El Estado Avanza Con c.timeSec Y Los Sorteos Salen 1 vez/s, Como En
@@ -2941,14 +2942,14 @@ namespace m8ax
             }
         }
 
-        // ---------------------------------------------------------------- 48: Mensaje
+        // ---------------------------------------------------------------- 49: Mensaje
         // El Dibujo Que Llega De La Web, 160x120 Con Paleta De 16, A Pantalla
         // Completa x2. Si No Hay Mensaje, Mi Bloque De "Sin Mensaje".
         static const uint32_t M46_RGB[16] = {
             0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF,
             0xFF00FF, 0xFF8000, 0xFF80C0, 0x8000FF, 0x804000, 0x808080, 0x80FF80,
             0x80C0FF, 0x000000};
-        void draw48(ScreenContext &c, bool /*Entered*/)
+        void draw49(ScreenContext &c, bool /*Entered*/)
         {
             bool hay = false;
             std::vector<uint8_t> px;
@@ -3042,7 +3043,7 @@ namespace m8ax
             }
         }
 
-        // ---------------------------------------------------------------- 49: SOS
+        // ---------------------------------------------------------------- 50: SOS
         // S O S En Morse, Blanco Y Negro, Letras En El Color Contrario. Abajo,
         // Hora Y Fecha A La Izquierda Y Hashrate A La Derecha.
         // Tiempos De Mi Firmware: Punto 150 ms Blanco, Raya 450 ms, Pausa Entre
@@ -3069,7 +3070,7 @@ namespace m8ax
                 c.gfx.fillRect(x + 48, y + 48, 16, 64, c565(colr)); // Derecha, Abajo
             }
         }
-        void draw49(ScreenContext &c, bool /*Entered*/)
+        void draw50(ScreenContext &c, bool /*Entered*/)
         {
             cineSosClick(c);
             if (cartelActivo(c))
@@ -3140,7 +3141,8 @@ namespace m8ax
 
     bool drawBlk4(ScreenContext &c)
     {
-        if (c.screenIndex < 40 || c.screenIndex > 49)
+        if (c.screenIndex < 40 || c.screenIndex > 50 ||
+            c.screenIndex == PANTALLA_SIMULACIONES)
             return false;
         bool ent = scr::entered(c);
         switch (c.screenIndex)
@@ -3169,11 +3171,11 @@ namespace m8ax
         case 47:
             draw47(c, ent);
             break;
-        case 48:
-            draw48(c, ent);
-            break;
         case 49:
             draw49(c, ent);
+            break;
+        case 50:
+            draw50(c, ent);
             break;
         }
         return true;
