@@ -43,6 +43,7 @@ namespace m8ax
         bool weatherOk = false;
         int64_t weatherUpdatedEpoch = 0;
         std::vector<std::string> news;
+        std::vector<std::string> newsLinks; // Enlace De Cada Titular, En El Mismo Orden
         int64_t blockHeight = 0;
         bool online = false;
         std::string sunrise, sunset;

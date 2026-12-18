@@ -413,6 +413,7 @@ namespace m8ax
         s += "Pool De Minería - " + d.pool + "\n";
         s += "Puerto Del Pool - " + std::to_string(d.poolPort) + "\n";
         s += "Tu Wallet De BTC - " + d.wallet + "\n";
+        s += "Nombre Del Worker - " + d.worker + "\n";
         s += "Precio De BTC - " + d.btcPriceText + " | Var. 1 Sem -> " +
              (d.variationWeek.empty() ? "ERROR" : d.variationWeek) +
              " | Var. 1 Día -> " +

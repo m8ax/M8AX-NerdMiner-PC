@@ -14,6 +14,10 @@
 #include <random>
 #include <string>
 #include <vector>
+#include <chrono>
+#ifdef _WIN32
+#include <shellapi.h> // ShellExecuteA, Para Abrir La Noticia Pinchada
+#endif
 
 namespace m8ax
 {
@@ -110,6 +114,49 @@ namespace m8ax
                     cy += lh;
                 }
             }
+        }
+
+        // Cuantas Lineas Ocupa Un Texto Con El Mismo Partido Que txtWrap.
+        // cx Es Donde Empieza La Primera Linea; Las Demas Empiezan En 0.
+        int lineasWrap(ScreenContext &c, int cx, const std::string &s, int t)
+        {
+            const int size = 8 * t;
+            int lineas = 1;
+            size_t i = 0;
+            while (i < s.size())
+            {
+                if (s[i] == '\n')
+                {
+                    i++;
+                    cx = 0;
+                    lineas++;
+                    continue;
+                }
+                if (s[i] == ' ' && cx == 0)
+                {
+                    i++;
+                    continue;
+                }
+                size_t j = i;
+                while (j < s.size() && s[j] != '\n' &&
+                       c.gfx.textWidth(s.substr(i, j - i + 1), size) <= 320 - cx)
+                    j++;
+                if (j == i)
+                    j = i + 1;
+                if (j < s.size() && s[j] != '\n' && s[j] != ' ')
+                {
+                    size_t sp = s.rfind(' ', j - 1);
+                    if (sp != std::string::npos && sp > i)
+                        j = sp;
+                }
+                i = j;
+                if (i < s.size() && s[i] != '\n')
+                {
+                    cx = 0;
+                    lineas++;
+                }
+            }
+            return lineas;
         }
 
         std::string fmt(const char *f, ...)
@@ -1063,6 +1110,8 @@ namespace m8ax
                 size_t offset = 0;
                 std::string cuerpo, cabPre, cabPost, pie;
                 uint16_t col = TFT_WHITE;
+                std::vector<std::string> enlaces;   // Uno Por Titular En Pantalla
+                int zonaY0[5] = {}, zonaY1[5] = {}; // Donde Se Pincha Cada Una
             };
             static Estado st;
             if (entered || c.timeSec >= st.next)
@@ -1070,11 +1119,13 @@ namespace m8ax
                 auto tm = scr::localNow();
                 st.num++;
                 st.next = c.timeSec + 61;
-                std::vector<std::string> news;
+                std::vector<std::string> news, links;
                 {
                     std::lock_guard<std::mutex> lk(c.data.mutex);
                     news = c.data.news;
+                    links = c.data.newsLinks;
                 }
+                st.enlaces.clear();
                 if (news.empty())
                 {
                     st.cuerpo = "POR MUCHAS VUELTAS QUE DEMOS, SIEMPRE TENDREMOS EL CULO ATRAS...";
@@ -1082,13 +1133,20 @@ namespace m8ax
                 else
                 {
                     st.cuerpo.clear();
+                    int y = 26; // Donde Empieza El Cuerpo, Lineas De 8 px
                     for (int i = 0; i < 5; i++)
                     {
-                        const std::string &t = news[(st.offset + i) % news.size()];
-                        st.cuerpo += std::to_string(i + 1) + ". " + t + "\n\n";
+                        size_t k = (st.offset + i) % news.size();
+                        std::string linea = std::to_string(i + 1) + ". " + news[k];
+                        linea = quitarAcentos(linea);
+                        st.zonaY0[i] = y;
+                        y += lineasWrap(c, i == 0 ? 1 : 0, linea, 1) * 8;
+                        st.zonaY1[i] = y;
+                        y += 8; // La Linea En Blanco Entre Noticias
+                        st.cuerpo += linea + "\n\n";
+                        st.enlaces.push_back(k < links.size() ? links[k] : "");
                     }
                     st.offset = (st.offset + 5) % news.size();
-                    st.cuerpo = quitarAcentos(st.cuerpo);
                 }
                 Rng rng(uint32_t(runSalt() ^ uint32_t(c.timeSec * 1000) ^ 15u));
                 st.col = rng.color();
@@ -1102,6 +1160,19 @@ namespace m8ax
                              std::string(valids == 0 ? " NO RICO" : " SI RICO");
                 st.pie = "M8AX-Noticias Num-" + std::to_string(st.num);
             }
+            // Pinchar Una Noticia La Abre En El Navegador, Como En Android.
+            if (c.input.clicked)
+                for (size_t i = 0; i < st.enlaces.size(); i++)
+                    if (!st.enlaces[i].empty() && c.input.clickY >= st.zonaY0[i] &&
+                        c.input.clickY < st.zonaY1[i])
+                    {
+#ifdef _WIN32
+                        ShellExecuteA(nullptr, "open", st.enlaces[i].c_str(),
+                                      nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+                        c.input.clicked = false;
+                        break;
+                    }
             c.gfx.fillRect(0, 0, 320, 170, c565(TFT_BLACK));
             scr::bottomBar(c);
             txtWrap(c, 1, 26, st.cuerpo, 1, st.col);
@@ -1438,14 +1509,13 @@ namespace m8ax
                 st.cuentaVel = 0;
                 st.velDesde = c.timeSec;
             }
-            // PM_PASO_SEC_MS 0 Con Delay(5) En El Bucle: ~200 primos/s, Que
-            // En El PC Vuela Comparado Con La CYD
-            if (st.fase != 2 && dt > 0)
+            // Sin El Delay(5) De La CYD: 4 ms De CPU Por Frame Y A Volar,
+            // Que Para Eso Es Un PC. El Tope Es Para No Robarle Al Minado.
+            (void)dt;
+            if (st.fase != 2)
             {
-                st.acum += dt * 200.0;
-                int pasos = std::min(int(st.acum), 1000);
-                st.acum -= pasos;
-                for (int i = 0; i < pasos && st.fase != 2; i++)
+                auto t0 = std::chrono::steady_clock::now();
+                for (;;)
                 {
                     for (int j = 3; j > 0; j--)
                         st.hist[j] = st.hist[j - 1];
@@ -1461,6 +1531,10 @@ namespace m8ax
                     st.actual = p;
                     st.k++;
                     st.cuentaVel++;
+                    if (st.fase == 2 ||
+                        std::chrono::steady_clock::now() - t0 >=
+                            std::chrono::milliseconds(4))
+                        break;
                 }
             }
             // En Mi Firmware Primos No Toca Los LEDs. Aqui Destello Corto Rotando

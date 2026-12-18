@@ -30,6 +30,7 @@ namespace m8ax
         std::string pool;
         int poolPort = 0;
         std::string wallet;
+        std::string worker = "M8AX-PC"; // Nombre Del Worker, Para Saber Que PC Es
         std::string btcPriceText = "---$";
         std::string variationWeek, variationDay; // "1.23%" O Vacio, Que Sale ERROR
         int64_t blockHeight = 0;

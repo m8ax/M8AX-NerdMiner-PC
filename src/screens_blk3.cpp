@@ -29,16 +29,28 @@ namespace m8ax
     bool g_suppress = false; // Mueve El Estado Pero No Pinta, Que Luego Se Repinta Entero
 
     unsigned long millis() { return (unsigned long)(G ? G->timeSec * 1000.0 : 0.0); }
-    // Micros() Falso. Solo Lo Usa atrTrabajar(), Que Se Da 8000 Us Por Vuelta.
-    // En El ESP32 Un Lote De 256 Puntos Tarda ~0,5 ms, Asi Que Cada Llamada
-    // Suma 512 Us Y Salen ~15 Lotes ( ~3840 Puntos ) Por Vuelta. Mismo Ritmo
-    // Que En La CYD, Da Igual Lo Rapido Que Sea El PC.
+    // Micros() De Verdad. Antes Era Falso Para Ir Al Ritmo De La CYD Y En
+    // El PC Todo Iba Lento Igual. Ahora atrTrabajar() Trabaja El Tiempo
+    // Real Que Se Le Pida.
     uint32_t micros()
     {
-      static uint32_t v = 0;
-      v += 512;
-      return v;
+      using namespace std::chrono;
+      return uint32_t(duration_cast<microseconds>(
+                          steady_clock::now().time_since_epoch())
+                          .count());
     }
+    // Presupuesto De CPU Por Frame Para Fractales/3D/Atractores/Galaxias:
+    // 4 ms Reales, Sin Tiempos De ESP32 Y Sin Robarle Al Minado.
+    struct Presupuesto
+    {
+      std::chrono::steady_clock::time_point t0 =
+          std::chrono::steady_clock::now();
+      bool queda() const
+      {
+        return std::chrono::steady_clock::now() - t0 <
+               std::chrono::milliseconds(4);
+      }
+    };
     uint32_t esp_random()
     {
       static std::mt19937 rng((uint32_t)std::chrono::steady_clock::now()
@@ -4175,25 +4187,24 @@ namespace m8ax
     }
 
     // ---- 33 Fractales: Mismo Calculo Fila A Fila Entrelazado ( fracPaso ),
-    // Guardado Y Ensenado A 60 pasos/s ( 152 Pasos, ~2,5 s, Como En El
-    // ESP32 ). Al Acabar Se Queda FRAC_HOLD_MS ( 8 s ) Y Sale Otro ----
+    // A 4 ms De CPU Por Frame, Sin El Ritmo Del ESP32. Al Acabar Se Queda
+    // FRAC_HOLD_MS ( 8 s ) Y Sale Otro ----
     void scr33(ScreenContext &c, bool ent, double dt, uint32_t now)
     {
       static uint16_t cache[FRAC_H * FRAC_W];
-      static double acc = 0;
       auto nuevo = [&]()
-      { fracNuevo(); memset(cache, 0, sizeof(cache)); acc = 1; };
+      { fracNuevo(); memset(cache, 0, sizeof(cache)); };
       if (ent || !fracInit)
       {
         fracInit = true;
         nuevo();
       } // Al Entrar, Fractal Distinto
+      (void)dt;
       if (fr.paso < FRAC_H)
       {
-        acc += dt * 60.0;
-        while (acc >= 1.0 && fr.paso < FRAC_H)
+        Presupuesto pres;
+        while (fr.paso < FRAC_H)
         {
-          acc -= 1.0;
           int y, h;
           fracPaso(fr.paso, y, h);
           g_suppress = true;
@@ -4207,6 +4218,8 @@ namespace m8ax
             fr.holdHasta = now + FRAC_HOLD_MS;
             gameLedFlash(true, true, true, 150); // Terminado: Blanco
           }
+          if (!pres.queda())
+            break;
         }
       }
       else if (m8axPlazoVencido(now, (uint32_t)fr.holdHasta))
@@ -4239,27 +4252,23 @@ namespace m8ax
       scr::bottomBar(c);
     }
 
-    // ---- 34 Fractal 3D: Una Fila ( 160 Rayos ) Por Paso, 30 filas/s.
-    // El Fotograma De 60 Filas Sale En ~2 s, El Ritmo Del ESP32. La Camara
-    // Avanza En F3Siguiente() Y La Vista Cambia Cada F3_VISTA_MS ( 26 s ) ----
+    // ---- 34 Fractal 3D: Filas De 160 Rayos A 4 ms De CPU Por Frame, Sin
+    // El Ritmo Del ESP32. La Camara Avanza En F3Siguiente() Y La Vista
+    // Cambia Cada F3_VISTA_MS ( 26 s ) ----
     void scr34(ScreenContext &c, bool ent, double dt, uint32_t now)
     {
       static F3Mem storage;
       static uint16_t cache[F3_H * F3_W];
-      static double acc = 0;
       if (ent || !f3M)
       {
         f3M = &storage;
         f3Init();
         memset(cache, 0, sizeof(cache));
-        acc = 1;
       }
-      acc += dt * 30.0;
-      int n = 0;
-      while (acc >= 1.0 && n < 4)
+      (void)dt;
+      Presupuesto pres;
+      for (;;)
       {
-        acc -= 1.0;
-        n++;
         int j = f3M->fila;
         g_suppress = true;
         f3Fila(j); // Traza La Fila En F3M->Linea, Con Mi Formula De Siempre
@@ -4269,9 +4278,9 @@ namespace m8ax
         f3M->fila++;
         if (f3M->fila >= F3_H)
           f3Siguiente();
+        if (!pres.queda())
+          break;
       }
-      if (acc >= 1.0)
-        acc = 0;
       if (now - f3M->tSeg >= 1000)
       {
         f3M->vel = (f3M->pasos - f3M->pasosPrev) / 1000UL;
@@ -4286,29 +4295,19 @@ namespace m8ax
       scr::bottomBar(c);
     }
 
-    // ---- 35 Atractores: atrTrabajar(8000) A ~100 vueltas/s, Como Mi
-    // Bucle ( 8 ms De Calculo + Delay(1) ). Cambio Cada ATR_CAMBIO_MS
-    // ( 24 s ) Una Vez Que Vale, Y Los Textos Nombre / K/s / M, Tal Cual ----
+    // ---- 35 Atractores: atrTrabajar(4000) Por Frame, 4 ms Reales Sin El
+    // Bucle Del ESP32. Cambio Cada ATR_CAMBIO_MS ( 24 s ) Una Vez Que
+    // Vale, Y Los Textos Nombre / K/s / M, Tal Cual ----
     void scr35(ScreenContext &c, bool ent, double dt, uint32_t now)
     {
       static AtrMem storage;
-      static double acc = 0;
       if (ent || !atrM)
       {
         atrM = &storage;
         atrInit();
-        acc = 3;
       }
-      acc += dt * 100.0;
-      int n = 0;
-      while (acc >= 1.0 && n < 6)
-      {
-        acc -= 1.0;
-        n++;
-        atrTrabajar(8000);
-      }
-      if (acc >= 1.0)
-        acc = 0;
+      (void)dt;
+      atrTrabajar(4000);
       { // Latido Mientras Dibuja: En Mi Firmware Solo Destellaba Al Cambiar De
         // Atractor ( Cada 24 s ) Y Parecia Que Los LEDs No Hacian Nada. Destello
         // Corto Cada 400 ms, Un Color Por Tipo De Atractor. El Blanco De
@@ -4340,36 +4339,30 @@ namespace m8ax
       scr::bottomBar(c);
     }
 
-    // ---- 36 Galaxias: La Gravedad N Cuerpos Tal Cual, A ~100 pasos/s.
-    // En El ESP32 Cabian Unos 4 Pasos Por Frame De 40 ms, O Sea 5000 Pasos
-    // En ~1 Min, Como Puse En Su Cabecera. Camara: 0.012 Por Frame De 40 ms ----
+    // ---- 36 Galaxias: La Gravedad N Cuerpos Tal Cual, A 4 ms De CPU Por
+    // Frame Sin El Ritmo Del ESP32. Camara: 0.012 Por Frame De 40 ms ----
     void scr36(ScreenContext &c, bool ent, double dt, uint32_t now)
     {
       static NbdMem storage;
-      static double acc = 0;
       static uint32_t tSeg = 0, pasosSeg = 0;
       static float mint = 0;
       if (ent || !nbd)
       {
         nbd = &storage;
         nbdNueva();
-        acc = 0;
         tSeg = now;
         pasosSeg = 0;
         mint = 0;
       }
-      acc += dt * 100.0;
-      int steps = 0;
-      while (acc >= 1.0 && steps < 10)
+      Presupuesto pres;
+      while (nbd->pasos < NBD_PASOS_MAX)
       {
-        acc -= 1.0;
-        steps++;
         nbdPaso();
         nbd->pasos++;
         pasosSeg++;
+        if (!pres.queda())
+          break;
       }
-      if (acc >= 1.0)
-        acc = 0;
       { // LED Latido Cada 400 ms, 60 ms: azul/verde/amarillo Por Tercio
         static uint32_t ledSigue = 0;
         if (now >= ledSigue)
@@ -4609,5 +4602,4 @@ namespace m8ax
     G = nullptr;
     return true;
   }
-
 } // Namespace M8ax

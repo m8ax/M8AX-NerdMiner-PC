@@ -199,6 +199,7 @@ namespace m8ax
             d.pool = "pool.ejemplo";
             d.poolPort = 3334;
             d.wallet = "bc1qEJEMPLO";
+            d.worker = "M8AX-PC";
             d.btcPriceText = "100000$";
             d.blockHeight = 900000;
             d.publicIp = "1.2.3.4";
@@ -212,6 +213,7 @@ namespace m8ax
             std::string msg = buildTelegramMessage(d);
             check("Telegram cabecera M8AX", msg.find("DATOS DE MINER") != std::string::npos);
             check("Telegram HR adaptativo", msg.find("HR Actual - 12.35 MH/s") != std::string::npos);
+            check("Telegram worker", msg.find("Nombre Del Worker - M8AX-PC") != std::string::npos);
             check("Telegram halving", msg.find("Bloques Restantes Para Halving") != std::string::npos);
             check("Telegram bloque criptos", msg.find("PRECIOS CRIPTO (USDT)") != std::string::npos);
             check("Telegram cifras", msg.find("DE LAS CIFRAS") != std::string::npos);
@@ -380,7 +382,7 @@ namespace m8ax
                 };
                 // 2 px Mas Abajo, Menos La Fila Inferior, Que Pisa Los Precios.
                 check("LED posiciones P1/P18/P21/P42-45 (2px abajo)",
-                      eq(0, 205, 115) && eq(17, 216, 6) && eq(20, 160, 161) &&
+                      eq(0, 205, 115) && eq(17, 216, 6) && eq(20, 292, 106) &&
                           eq(41, 234, 12) && eq(42, 234, 12) && eq(43, 234, 12) &&
                           eq(44, 234, 12));
             }

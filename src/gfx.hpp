@@ -306,6 +306,9 @@ namespace m8ax
             textQueue_.clear();
         }
         bool textOverlayOn() const { return overlayOn_; }
+        // Para Los Avisos A Pantalla Completa ( Navidad, Carita, Bloque ):
+        // La Letra Encolada De La Pantalla De Debajo No Sale Encima Del Negro.
+        void clearQueuedText() { textQueue_.clear(); }
         // Si La Cola Y El Framebuffer No Cambiaron, Main Ni Recompone Ni Repinta
         // La Letra. Esa CPU Va Para Minar.
         uint64_t textQueueHash() const
@@ -358,5 +361,4 @@ namespace m8ax
         std::vector<uint8_t> bgMask_ = std::vector<uint8_t>(FB_W * FB_H, 0);
         std::vector<BgPlacement> bgPlacements_;
     };
-
 }

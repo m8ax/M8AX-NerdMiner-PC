@@ -459,7 +459,7 @@ namespace m8ax
             {216, 4},   // 17 Precios: En La Fila De La Hora, A Su Derecha. No Lo Muevas
             {302, 8},   // 18 Banner: Esquina, Es Lo Que Menos Tapa
             {160, 10},  // 19 Primos: Centro, Entre Hora Y Hash
-            {160, 161}, // 20 Cifras: Abajo, Encima De La Barra De Precios. No Lo Muevas
+            {292, 104}, // 20 Cifras: Debajo Del OBJ/S, Sin Pisar Los Aciertos Del Pie
             {160, 10},  // 21 Hanoi: Centro Del HUD
             {160, 10},  // 22 Tetris: Centro Del HUD
             {115, 10},  // 23 Ajedrez: Desplazado, En 160 Tapaba El Punto De La TT

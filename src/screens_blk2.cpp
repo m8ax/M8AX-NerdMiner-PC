@@ -841,7 +841,7 @@ namespace m8ax
       tft.setTextDatum(TL_DATUM);
       // La Hora Arriba Del Todo ( Y=4 -> Y=0 ), A La Izquierda. Aqui No Hay
       // Fecha: Hora + Hashrate, Como En El Original. Los LEDs De Cifras Van
-      // Abajo ( 160,161 ).
+      // Debajo Del OBJ/S ( 292,104 ), Que Abajo Pisaban Los Aciertos.
       tft.drawString(hora, 4, 0);
       char b[24];
       snprintf(b, sizeof(b), "%s %s", hash, unit);
@@ -7641,5 +7641,4 @@ namespace m8ax
       return scrSnake(c, entered);
     }
   }
-
 } // Namespace M8ax

@@ -187,6 +187,10 @@ static HMENU g_gruposPantallas[6] = {};
 static HICON g_iconBig = nullptr;
 static HICON g_iconSmall = nullptr;
 static bool g_inTray = false;
+// Al Volver De La Bandeja Windows Puede Haber Tirado Mi Superficie Y
+// Ensenarme Negro Con Solo Los LEDs: El Primer Frame Se Pinta Entero
+// Aunque Sea Igual Al De Antes De Minimizar, Sin Fiarme De La Cache.
+static bool g_forzarFrame = false;
 static UINT g_taskbarCreatedMsg = 0;      // explorer.exe Se Ha Reiniciado
 static UINT g_traemeMsg = 0;              // La Segunda Instancia Me Pide Salir Al Frente
 static HANDLE g_mutexInstancia = nullptr; // Vivo Todo El Proceso: Una Sola Instancia
@@ -303,6 +307,8 @@ static void restoreFromTray(HWND hwnd)
     ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(hwnd);
     BringWindowToTop(hwnd);
+    g_forzarFrame = true;
+    InvalidateRect(hwnd, nullptr, FALSE);
     reaplicaQueNoMeFrenen(true);
 }
 
@@ -765,6 +771,8 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         BringWindowToTop(hwnd);
+        g_forzarFrame = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     if (msg == WM_TRAYICON)
@@ -896,9 +904,25 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_SIZE:
         // Minimizada Por Otro Camino ( Win+D, Mostrar Escritorio, Minimizar Todo ): Mismo Sitio, La
-        // Bandeja. Maximizar Y Restaurar No Se Tocan.
+        // Bandeja. Al Restaurar O Maximizar, Frame Entero: La Superficie De Antes Puede No Valer.
         if (wp == SIZE_MINIMIZED)
             minimizeToTray(hwnd);
+        else if (wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED)
+        {
+            g_forzarFrame = true;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_SHOWWINDOW:
+        if (wp)
+        {
+            g_forzarFrame = true;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case WM_DISPLAYCHANGE:
+        g_forzarFrame = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
         break;
     case WM_ACTIVATE:
         // Una Sola Vez Al Perder El Foco, Cuando El Navegador Se Pone
@@ -1129,6 +1153,7 @@ static void dibujaAvisos(double timeSec)
     bool ingles = false;
     if (g_leds.avisoBloqueVisible((int64_t)(timeSec * 1000.0), ingles))
     {
+        g_gfx.clearQueuedText();
         static const Color pal[] = {col(255, 60, 60), col(60, 255, 60),
                                     col(255, 255, 60), col(60, 255, 255), col(255, 60, 255),
                                     col(255, 160, 40), col(255, 255, 255)};
@@ -1219,12 +1244,14 @@ static void dibujaAvisos(double timeSec)
         }
         if (!navActiva && ta >= 0 && ta < 3.0)
         {
+            g_gfx.clearQueuedText();
             dibujaAnimo(animoRnd, animoColor, ta);
             return;
         }
     }
     if (!navActiva)
         return;
+    g_gfx.clearQueuedText();
     g_gfx.fillRect(0, 0, FB_W, FB_H, col(0, 0, 0));
     if (t < 5.0)
     {
@@ -1401,7 +1428,7 @@ static void render(HWND hwnd, double timeSec)
     bool mismoTamano = cw0 == antesCw && ch0 == antesCh &&
                        g_scaleX == antesScaleX && g_scaleY == antesScaleY &&
                        g_scaleW == antesScaleW && g_scaleH == antesScaleH;
-    bool identico = antesValido && !g_animActiva && mismoTamano &&
+    bool identico = !g_forzarFrame && antesValido && !g_animActiva && mismoTamano &&
                     blank == antesBlank && factor == antesFactor &&
                     textoHash == textoAntes && fondoHash == fondoAntes &&
                     fbAntes.size() == size_t(FB_W) * FB_H &&
@@ -1420,7 +1447,7 @@ static void render(HWND hwnd, double timeSec)
     // Solo Rehago El Frame Entero Si Hay Que Borrar Lo De Antes: La Letra
     // Se Ha Movido, Vengo De Negro, Ha Cambiado El Tamano O El Buffer Es
     // Otro. Si No, Solo Lo Que Ha Cambiado.
-    bool entero = !antesValido || !mismoTamano || blank != antesBlank ||
+    bool entero = g_forzarFrame || !antesValido || !mismoTamano || blank != antesBlank ||
                   textoHash != textoAntes || !antesCompuesto ||
                   antesBackBits != g_backBits;
     bool conBuffer = ensureBackBuffer(hwnd, cw0, ch0);
@@ -1464,6 +1491,7 @@ static void render(HWND hwnd, double timeSec)
     if (conBuffer)
         BitBlt(pantalla, 0, 0, cw0, ch0, g_backDc, 0, 0, SRCCOPY);
     ReleaseDC(hwnd, pantalla);
+    g_forzarFrame = false; // Ya Esta Presentado Entero, Vuelve La Cache
 
     if (fbAntes.size() != size_t(FB_W) * FB_H)
         fbAntes.resize(size_t(FB_W) * FB_H);

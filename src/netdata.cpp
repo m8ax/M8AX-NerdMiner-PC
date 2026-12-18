@@ -997,14 +997,14 @@ namespace m8ax
         const int total = 9;
         std::mt19937 rng(unsigned(nowEpoch()) ^ 0x4D384158u);
         int inicio = int(rng() % total);
-        std::vector<std::string> mejor;
+        std::vector<std::string> mejor, mejorLinks;
         for (int intento = 0; intento < total && running_; intento++)
         {
             int indice = (inicio + intento) % total;
             std::string body = httpRequest("cointelegraph.com", feeds[indice], true);
             if (body.empty())
                 continue;
-            std::vector<std::string> news;
+            std::vector<std::string> news, links;
             size_t p = 0;
             while (news.size() < 12)
             {
@@ -1055,10 +1055,42 @@ namespace m8ax
                 if (title.find("Cointelegraph.com News") != std::string::npos)
                     continue;
                 if (title.size() > 12)
+                {
+                    // El <link> De Este Item, Para Pinchar La Noticia Y Abrirla.
+                    // Solo http/https Limpio; Si No Vale, Vacio Y No Se Abre Nada.
+                    std::string link;
+                    size_t finItem = body.find("<item>", p);
+                    size_t lt = body.find("<link>", p);
+                    if (lt != std::string::npos &&
+                        (finItem == std::string::npos || lt < finItem))
+                    {
+                        size_t le = body.find("</link>", lt);
+                        if (le != std::string::npos)
+                            link = body.substr(lt + 6, le - lt - 6);
+                    }
+                    size_t cd2 = link.find("<![CDATA[");
+                    if (cd2 != std::string::npos)
+                    {
+                        size_t ce2 = link.find("]]>", cd2);
+                        if (ce2 != std::string::npos)
+                            link = link.substr(cd2 + 9, ce2 - cd2 - 9);
+                    }
+                    size_t a2 = link.find_first_not_of(" \t\r\n");
+                    size_t b2 = link.find_last_not_of(" \t\r\n");
+                    link = a2 == std::string::npos ? "" : link.substr(a2, b2 - a2 + 1);
+                    bool vale = link.rfind("https://", 0) == 0 ||
+                                link.rfind("http://", 0) == 0;
+                    if (vale && link.find_first_of(" \t\r\n\"'<>") != std::string::npos)
+                        vale = false;
                     news.push_back(title);
+                    links.push_back(vale ? link : "");
+                }
             }
             if (news.size() > mejor.size())
+            {
                 mejor = news;
+                mejorLinks = links;
+            }
             if (news.size() >= 5)
                 break; // Como El Original: 5 Y Vale
         }
@@ -1067,6 +1099,7 @@ namespace m8ax
             {
                 std::lock_guard<std::mutex> lk(data_.mutex);
                 data_.news = mejor;
+                data_.newsLinks = mejorLinks;
             }
             state_.log("M8AX - Noticias Obtenidas De Cointelegraph (" +
                        std::to_string(mejor.size()) + " Titulares)");
@@ -1155,6 +1188,7 @@ namespace m8ax
         d.pool = cfg_.pool;
         d.poolPort = cfg_.port;
         d.wallet = cfg_.wallet;
+        d.worker = cfg_.worker;
         d.wifiText = std::string("Red - PC | Pool ") +
                      (stats_.connected.load() ? "Conectada" : "Sin Conexion");
         d.blockMined = stats_.valids.load() > 0;

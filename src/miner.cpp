@@ -2042,6 +2042,11 @@ namespace m8ax
                 segundosMinando = 0;
                 ventana.clear();
             }
+            // El Historial Igual Que El MAX/MIN: Nada Hasta Llevar 10 s
+            // Minando. Si Guardo Desde El Primer Segundo, El Arranque En
+            // KH/s Se Queda En El Historial Y El ULT De La Estacion
+            // Marca Un Minimo Que No Es El De Cuando Ya Minaba.
+            if (segundosMinando >= 10)
             {
                 std::lock_guard<std::mutex> lk(stats_.historyMutex);
                 stats_.hashrateHistory.push_back(stats_.hashrate.load());

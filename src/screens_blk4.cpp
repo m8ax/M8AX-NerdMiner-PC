@@ -407,7 +407,7 @@ namespace m8ax
         // ---------------------------------------------------------------- 41: Notas
         // Bloc De Notas Con El Teclado Siempre A La Vista. En PC Se Pulsa Con
         // El Raton Y Tambien Se Escribe Con El Teclado De Verdad ( Typed Y
-        // Backspace ). La Nota Va A notas.txt Junto Al config.ini; En La CYD
+        // Backspace ). La Nota Va A Notas.txt Junto Al config.ini; En La CYD
         // Iba A La NVS.
         constexpr int NTA_MAX = 1000, NTA_COLS = 52, NTA_ROWS = 8;
         constexpr int NTA_TX = 4, NTA_TY = 25, NTA_LH = 9, NTA_KY = 100, NTA_KH = 28;
@@ -448,7 +448,7 @@ namespace m8ax
             std::string p = c.cfg.path;
             size_t slash = p.find_last_of("\\/");
             return (slash == std::string::npos ? std::string() : p.substr(0, slash + 1)) +
-                   "notas.txt";
+                   "Notas.txt";
         }
         static void ntaGuarda()
         {
@@ -3180,5 +3180,4 @@ namespace m8ax
         }
         return true;
     }
-
 } // Namespace M8ax
