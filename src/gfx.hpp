@@ -330,8 +330,8 @@ namespace m8ax
             }
             return h;
         }
-        void flushTextOverlay(HDC hdc, int ox, int oy, double scale,
-                              double brightness);
+        void flushTextOverlay(HDC hdc, int ox, int oy, double scaleX,
+                              double scaleY, double brightness);
         void textFit(int x, int y, const std::string &s, int size, Color c,
                      int align, int maxWidth)
         {

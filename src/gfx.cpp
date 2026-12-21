@@ -142,17 +142,26 @@ namespace m8ax
         GdiFlush();
     }
 
-    void Gfx::flushTextOverlay(HDC hdc, int ox, int oy, double scale,
-                               double brightness)
+    void Gfx::flushTextOverlay(HDC hdc, int ox, int oy, double scaleX,
+                               double scaleY, double brightness)
     {
         if (textQueue_.empty())
             return;
         SetBkMode(hdc, TRANSPARENT);
+        // Estiro La Letra Con La Ventana, Como En Mi Android Y Mi Pi,
+        // Pero Dibujada A Resolucion Real: Sin Estrias Y Sin Borroso.
+        int modoAntes = SetGraphicsMode(hdc, GM_ADVANCED);
+        XFORM xf{};
+        xf.eM11 = float(scaleX);
+        xf.eM22 = float(scaleY);
+        xf.eDx = float(ox);
+        xf.eDy = float(oy);
+        SetWorldTransform(hdc, &xf);
         HFONT old = nullptr;
         int curPx = -1;
         for (const TextCmd &t : textQueue_)
         {
-            int px = int(t.size * scale + 0.5);
+            int px = t.size;
             if (px != curPx)
             {
                 HFONT prev = (HFONT)SelectObject(hdc, overlayFontFor(px));
@@ -166,8 +175,8 @@ namespace m8ax
                         uint8_t(c.b * brightness));
             SetTextColor(hdc, RGB(c.r, c.g, c.b));
             std::wstring w = utf8ToWide(t.s);
-            int x = ox + int(t.x * scale + 0.5);
-            int y = oy + int(t.y * scale + 0.5);
+            int x = t.x;
+            int y = t.y;
             if (t.align != 0)
             {
                 SIZE sz{};
@@ -178,6 +187,12 @@ namespace m8ax
         }
         if (old)
             SelectObject(hdc, old);
+        XFORM identidad{};
+        identidad.eM11 = 1.0f;
+        identidad.eM22 = 1.0f;
+        SetWorldTransform(hdc, &identidad);
+        if (modoAntes)
+            SetGraphicsMode(hdc, modoAntes);
         textQueue_.clear();
     }
 

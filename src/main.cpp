@@ -485,82 +485,6 @@ static void trayMenu(HWND hwnd)
         PostMessage(hwnd, WM_CLOSE, 0, 0);
 }
 
-// Al Estirar La Ventana Con El Raton Mantengo El 4:3 De Mi 320x240,
-// Que Si No Mi Pantalla Se Deforma. Esto Solo Es Para Arrastrar Un
-// Borde O Una Esquina: Maximizar Y Pantalla Completa Ocupan Lo Que
-// Ocupan Y Ahi Pongo Bandas Negras Si Hace Falta ( Ver Render() ). Si
-// No Toca Tocar Nada, Devuelvo False Y Que Lo Haga Windows.
-static bool keepClientAspectOnSizing(HWND hwnd, WPARAM edge, RECT *r)
-{
-    if (g_fullscreen || IsZoomed(hwnd))
-        return false;
-    if (!(GetWindowLong(hwnd, GWL_STYLE) & WS_THICKFRAME))
-        return false;
-    bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT ||
-                edge == WMSZ_BOTTOMLEFT;
-    bool right = edge == WMSZ_RIGHT || edge == WMSZ_TOPRIGHT ||
-                 edge == WMSZ_BOTTOMRIGHT;
-    bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT ||
-               edge == WMSZ_TOPRIGHT;
-    bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT ||
-                  edge == WMSZ_BOTTOMRIGHT;
-    if (!left && !right && !top && !bottom)
-        return false;
-
-    // Mido El Marco De Verdad De Mi Ventana, Con Su DPI: El 4:3 Tiene Que
-    // Ser El De Dentro, No El De La Ventana Entera Con Marco Y Todo.
-    RECT win{}, cli{};
-    GetWindowRect(hwnd, &win);
-    GetClientRect(hwnd, &cli);
-    POINT cliTL{cli.left, cli.top}, cliBR{cli.right, cli.bottom};
-    ClientToScreen(hwnd, &cliTL);
-    ClientToScreen(hwnd, &cliBR);
-    int frameW = (win.right - win.left) - (cliBR.x - cliTL.x);
-    int frameH = (win.bottom - win.top) - (cliBR.y - cliTL.y);
-    if (frameW < 0)
-        frameW = 0;
-    if (frameH < 0)
-        frameH = 0;
-
-    // Segun Por Donde Estires Manda El Ancho O El Alto Y El Otro Sale Solo
-    // Para Que De 4:3. En Una Esquina Encajo Dentro De Lo Que Marca El
-    // Raton, Sin Pasar De Ahi En Ningun Lado.
-    int w = (r->right - r->left) - frameW;
-    int h = (r->bottom - r->top) - frameH;
-    if ((left || right) && (top || bottom))
-    {
-        if ((long long)w * FB_H > (long long)h * FB_W)
-            w = (h * FB_W + FB_H / 2) / FB_H;
-        else
-            h = (w * FB_H + FB_W / 2) / FB_W;
-    }
-    else if (left || right)
-    {
-        h = (w * FB_H + FB_W / 2) / FB_W;
-    }
-    else
-    {
-        w = (h * FB_W + FB_H / 2) / FB_H;
-    }
-    // Minimo: El Framebuffer A Su Tamano Natural, 320x240. Tambien Es 4:3, Asi Que Basta Fijar Los Dos.
-    // Por Debajo La Letra Ya No Se Lee.
-    if (w < FB_W || h < FB_H)
-    {
-        w = FB_W;
-        h = FB_H;
-    }
-
-    if (left)
-        r->left = r->right - (w + frameW);
-    else
-        r->right = r->left + (w + frameW);
-    if (top)
-        r->top = r->bottom - (h + frameH);
-    else
-        r->bottom = r->top + (h + frameH);
-    return true;
-}
-
 // ---- Animacion De Arranque ----
 // Al Abrir, Mi Ventana Revolotea Por La Pantalla Dos Segundos, Haciendose
 // Pequena Y Grande, Y De Repente Pum, En El Centro A Su Tamano De Siempre.
@@ -936,10 +860,6 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         releaseBackBuffer();
         PostQuitMessage(0);
         return 0;
-    case WM_SIZING:
-        if (keepClientAspectOnSizing(hwnd, wp, (RECT *)lp))
-            return TRUE;
-        break;
     case WM_ERASEBKGND:
         // Nada De Borrar El Fondo A La Vista, Que Se Ve El Flash. Mi Frame
         // Ya Llega Entero Del Doble Buffer Y Tapa Todo.
@@ -1289,12 +1209,17 @@ static void render(HWND hwnd, double timeSec)
         g_input.backspace = false;
         return;
     }
-    double scale0 = std::min(double(cw0) / FB_W, double(ch0) / FB_H);
-    g_scaleW = int(FB_W * scale0);
-    g_scaleH = int(FB_H * scale0);
-    g_scaleX = (cw0 - g_scaleW) / 2;
-    g_scaleY = (ch0 - g_scaleH) / 2;
-    g_gfx.beginTextOverlay(scale0 > 1.05);
+    // Como En Mi Android Y Mi Pi: Si Amplio O Maximizo, Mi Pantalla
+    // Ocupa Toda La Ventana Y Se Estira, Sin Bandas Negras. La Letra
+    // Se Estira Con Ella A Resolucion Real, Cada Dato En Su Sitio.
+    double scaleX0 = double(cw0) / FB_W;
+    double scaleY0 = double(ch0) / FB_H;
+    g_scaleW = cw0;
+    g_scaleH = ch0;
+    g_scaleX = 0;
+    g_scaleY = 0;
+    bool es43 = std::abs(scaleX0 - scaleY0) < 0.01;
+    g_gfx.beginTextOverlay(std::max(scaleX0, scaleY0) > 1.05);
     g_gfx.beginFrame();
     ScreenContext ctx{g_gfx, g_miner->stats(), g_net->data(), g_cfg, g_input,
                       timeSec, g_screen, g_auto, g_miner->threadCount(), &g_state};
@@ -1466,7 +1391,9 @@ static void render(HWND hwnd, double timeSec)
     // Rehacerla Seria Lo Mas Caro De Todo. Esos Dos Segundos Va El
     // Escalado Suave De Siempre, En Movimiento No Se Nota, Y Al Pum En
     // El Centro Vuelve El Fondo Bueno Como Siempre.
-    if (conBuffer && !blank && g_backBits && !g_animActiva &&
+    // Estirado No Compongo Por Capas: Esa Capa Me Comia Trozos De
+    // Letra. Ahi Estiro El Framebuffer Entero, Como En Android/Pi.
+    if (conBuffer && !blank && g_backBits && !g_animActiva && es43 &&
         g_backW == cw0 && g_backH == ch0)
         compuesto = compositeHiResBackground(g_gfx, g_backBits, cw0, ch0,
                                              g_scaleX, g_scaleY, g_scaleW,
@@ -1487,6 +1414,7 @@ static void render(HWND hwnd, double timeSec)
     }
     if (!blank)
         g_gfx.flushTextOverlay(hdc, g_scaleX, g_scaleY,
+                               double(g_scaleW) / FB_W,
                                double(g_scaleH) / FB_H, factor);
     if (conBuffer)
         BitBlt(pantalla, 0, 0, cw0, ch0, g_backDc, 0, 0, SRCCOPY);

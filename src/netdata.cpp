@@ -36,8 +36,16 @@ namespace m8ax
         return std::wstring(s.begin(), s.end());
     }
     // GET/POST Simple Con WinHTTP. Devuelve El Cuerpo, O "" Si Falla.
-    static std::string httpRequest(const std::string &host, const std::string &path,
-                                   bool https, const std::string &postBody = "")
+    // En Mi Atom Con Windows 8.0 WinHTTP Se Queda En TLS Viejo Y
+    // Telegram, Halving, Noticias Y Frases No Van. Fijo TLS 1.0, 1.1
+    // Y 1.2 En La Sesion Y En La Peticion, Para Todos Los Servidores.
+    // Si Un GET HTTPS Falla, Reintento Solo Con TLS 1.2 Y Despues Con
+    // 1.1 Y 1.2: Algun Servidor Se Atraganta Si Le Ofrezco El Viejo.
+    // Telegram Reintenta Como Siempre Si Falla, A Los 5 Minutos.
+    static std::string httpRequestUnaVez(const std::string &host,
+                                          const std::string &path, bool https,
+                                          const std::string &postBody,
+                                          DWORD tls)
     {
         std::string result;
         HINTERNET session = WinHttpOpen(L"M8AX-NerdMiner-PC/1.0",
@@ -46,6 +54,9 @@ namespace m8ax
         if (!session)
             return result;
         WinHttpSetTimeouts(session, 5000, 5000, 8000, 8000);
+        if (https)
+            WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &tls,
+                             sizeof tls);
         HINTERNET conn = WinHttpConnect(session, widen(host).c_str(),
                                         https ? INTERNET_DEFAULT_HTTPS_PORT
                                               : INTERNET_DEFAULT_HTTP_PORT,
@@ -58,6 +69,9 @@ namespace m8ax
                 nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
             if (req)
             {
+                if (https)
+                    WinHttpSetOption(req, WINHTTP_OPTION_SECURE_PROTOCOLS,
+                                     &tls, sizeof tls);
                 const wchar_t *headers = postBody.empty()
                                              ? nullptr
                                              : L"Content-Type: application/x-www-form-urlencoded\r\n";
@@ -83,6 +97,20 @@ namespace m8ax
         }
         WinHttpCloseHandle(session);
         return result;
+    }
+
+    static std::string httpRequest(const std::string &host, const std::string &path,
+                                   bool https, const std::string &postBody = "")
+    {
+        const DWORD tls10 = 0x00000080, tls11 = 0x00000200, tls12 = 0x00000800;
+        std::string result =
+            httpRequestUnaVez(host, path, https, postBody, tls10 | tls11 | tls12);
+        if (!https || !postBody.empty() || !result.empty())
+            return result;
+        result = httpRequestUnaVez(host, path, https, postBody, tls12);
+        if (!result.empty())
+            return result;
+        return httpRequestUnaVez(host, path, https, postBody, tls11 | tls12);
     }
 #else
     static std::string httpRequest(const std::string &, const std::string &, bool,
@@ -620,15 +648,46 @@ namespace m8ax
 
     void NetDataService::fetchBlockHeight()
     {
+        // La Altura Para Mi Halving La Busco En Varios Sitios, En Este
+        // Orden. Si Uno No Contesta En Mi Atom, Pruebo El Siguiente.
         std::string body = httpRequest("mempool.space", "/api/blocks/tip/height", true);
-        if (!body.empty())
+        int64_t h = body.empty() ? 0 : std::atoll(body.c_str());
+        if (h <= 0)
         {
-            int64_t h = std::atoll(body.c_str());
-            if (h > 0)
+            body = httpRequest("blockstream.info", "/api/blocks/tip/height", true);
+            h = body.empty() ? 0 : std::atoll(body.c_str());
+        }
+        if (h <= 0)
+        {
+            body = httpRequest("blockchain.info", "/q/getblockcount", true);
+            h = body.empty() ? 0 : std::atoll(body.c_str());
+        }
+        if (h <= 0)
+        {
+            body = httpRequest("api.blockcypher.com", "/v1/btc/main", true);
+            size_t pos = body.find("\"height\"");
+            if (pos != std::string::npos)
             {
-                std::lock_guard<std::mutex> lk(data_.mutex);
-                data_.blockHeight = h;
+                pos = body.find(':', pos);
+                if (pos != std::string::npos)
+                    h = std::atoll(body.c_str() + pos + 1);
             }
+        }
+        if (h <= 0)
+        {
+            body = httpRequest("api.blockchair.com", "/bitcoin/stats", true);
+            size_t pos = body.find("\"blocks\"");
+            if (pos != std::string::npos)
+            {
+                pos = body.find(':', pos);
+                if (pos != std::string::npos)
+                    h = std::atoll(body.c_str() + pos + 1);
+            }
+        }
+        if (h > 0)
+        {
+            std::lock_guard<std::mutex> lk(data_.mutex);
+            data_.blockHeight = h;
         }
     }
 
