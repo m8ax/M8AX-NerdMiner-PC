@@ -26,6 +26,13 @@
 #include "leds.hpp"
 #include <ctime>
 #include <thread>
+#if defined(_M_IX86) || defined(_M_X64)
+#include <intrin.h>
+#include <emmintrin.h> // SSE2 Para Escalar En Mi Atom Sin Quitar Hashrate
+#elif defined(__i386__) || defined(__x86_64__)
+#include <cpuid.h>
+#include <emmintrin.h>
+#endif
 #include <random>
 
 namespace m8ax
@@ -60,6 +67,307 @@ static HBITMAP g_backBmp = nullptr;
 static HBITMAP g_backOld = nullptr;
 static uint32_t *g_backBits = nullptr;
 static int g_backW = 0, g_backH = 0;
+
+// Mi Atom N270 Es Un Nucleo Fisico Con Hyperthread Y Grafica Ion Vieja.
+// Solo Ahi Cambio Cosas: En El T8300, El 10210U Y El 5700U Todo Sigue
+// Como Estaba, Que Van Perfectos. Ojo, Contar Hilos Logicos No Vale,
+// Que El T8300 Tambien Tiene 2 Y Ese No Hay Que Tocarlo.
+static bool esAtomFlojo()
+{
+    static int cache = -1;
+    if (cache >= 0)
+        return cache != 0;
+    cache = 0;
+#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
+    char marca[49] = {};
+    unsigned int maxExt = 0;
+#if defined(_MSC_VER)
+    int regs[4] = {};
+    __cpuid(regs, int(0x80000000));
+    maxExt = unsigned(regs[0]);
+    if (maxExt >= 0x80000004)
+        for (int i = 0; i < 3; i++)
+        {
+            __cpuid(regs, int(0x80000002) + i);
+            std::memcpy(marca + i * 16, regs, 16);
+        }
+#else
+    maxExt = __get_cpuid_max(0x80000000, nullptr);
+    if (maxExt >= 0x80000004)
+        for (int i = 0; i < 3; i++)
+        {
+            unsigned a, b, c, d;
+            __cpuid_count(0x80000002 + i, 0, a, b, c, d);
+            unsigned r[4] = {a, b, c, d};
+            std::memcpy(marca + i * 16, r, 16);
+        }
+#endif
+    if (std::strstr(marca, "Atom"))
+        cache = 1;
+#endif
+    if (!cache)
+    {
+        DWORD bytes = 0;
+        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+        if (bytes && GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+        {
+            std::vector<char> bufer(bytes);
+            if (GetLogicalProcessorInformationEx(
+                    RelationProcessorCore,
+                    reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(bufer.data()),
+                    &bytes))
+            {
+                int fisicos = 0;
+                const char *q = bufer.data(), *fin = q + bytes;
+                while (q + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) <= fin)
+                {
+                    const auto *e = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(q);
+                    if (e->Size == 0 || q + e->Size > fin)
+                        break;
+                    if (e->Relationship == RelationProcessorCore)
+                        fisicos++;
+                    q += e->Size;
+                }
+                if (fisicos == 1)
+                    cache = 1;
+            }
+        }
+    }
+    return cache != 0;
+}
+
+// En Mi Atom Escalo Yo Por Software, En Todas Las Pantallas, Y El
+// Driver De La Ion No Escala Nada Nunca: Solo Recibe El BitBlt Final.
+// Con HALFTONE Era El Driver El Que Escalaba Y Ahi Se Quedaba Tieso,
+// Con La Nieve Parada Y El VNC En Tablero. Bilineal Igual De Suave,
+// Nada Pixelado, Y Sin Bajar fps En Ninguna Pantalla.
+//
+// Para Que No Quite Hashrate: Si El Frame Es Identico Ni Se Presenta
+// ( Eso Ya Estaba ), Y Si Solo Cambia Un Trozo Solo Escalo Las Bandas
+// Y Columnas Que Cambiaron Contra El Frame Anterior. En Pantallas
+// Quietas Cambian Unos Digitos Una Vez Por Segundo Y El Resto Ni Se
+// Toca. Buffers Reutilizados, Sin Reservar Nada Por Frame. La Pasada
+// Horizontal Se Guarda Por Fila Fuente Y La Vertical Mezcla Dos
+// Filas Ya Hechas, Con SSE2 Si La CPU Lo Tiene. En Los Demas PCs Ni
+// Se Llama A Esto: HALFTONE Como Siempre.
+static bool tieneSSE2()
+{
+    static int cache = -1;
+    if (cache >= 0)
+        return cache != 0;
+    cache = 0;
+#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
+#if defined(_MSC_VER)
+    int regs[4] = {};
+    __cpuid(regs, 1);
+    if (regs[3] & (1 << 26))
+        cache = 1;
+#else
+    unsigned a, b, c, d;
+    if (__get_cpuid(1, &a, &b, &c, &d) && (d & bit_SSE2))
+        cache = 1;
+#endif
+#endif
+    return cache != 0;
+}
+
+static inline uint32_t mezclaPx(uint32_t a, uint32_t b, int w)
+{
+    if (w == 0 || a == b)
+        return a;
+    if (w == 256)
+        return b;
+    // Rojo Y Azul Juntos Y Verde Aparte, Entero Y Sin Salirse De 32
+    // Bits: Los Pesos Suman 256 Y El Maximo Cabe Justo.
+    uint32_t rb = (((a & 0xFF00FFu) * uint32_t(256 - w) +
+                    (b & 0xFF00FFu) * uint32_t(w)) >>
+                   8) &
+                  0xFF00FFu;
+    uint32_t g = (((a & 0xFF00u) * uint32_t(256 - w) +
+                   (b & 0xFF00u) * uint32_t(w)) >>
+                  8) &
+                 0xFF00u;
+    return rb | g;
+}
+
+// Escala El Framebuffer 320x240 A w x h Dentro De dst, En ( ox, oy )
+// Y Con Su Ancho De Fila dstStride. Si fbAntes No Es Nulo, Solo
+// Rehago Lo Que Cambio Contra Ese Frame; El Resto De dst Se Queda
+// Como Estaba, Que Ya Era Lo Mismo.
+static void escalaSoftwareAtom(const uint32_t *fb, const uint32_t *fbAntes,
+                               uint32_t *dst, int dstStride,
+                               int ox, int oy, int w, int h)
+{
+    static std::vector<int> mapaX, pesoX, invX0, invX1, mapaY, pesoY;
+    static std::vector<uint32_t> inter; // Filas Fuente Ya Escaladas En X
+    static int mapaW = 0, mapaH = 0;
+    if (mapaW != w || mapaH != h)
+    {
+        mapaW = w;
+        mapaH = h;
+        mapaX.resize(w);
+        pesoX.resize(w);
+        invX0.assign(FB_W, w);
+        invX1.assign(FB_W, 0);
+        for (int x = 0; x < w; x++)
+        {
+            int v = int(((x + 0.5) * FB_W / w - 0.5) * 256.0);
+            if (v < 0)
+                v = 0;
+            if (v > (FB_W - 1) * 256)
+                v = (FB_W - 1) * 256;
+            mapaX[x] = v >> 8;
+            pesoX[x] = v & 255;
+            int x1 = mapaX[x] + 1 < FB_W ? mapaX[x] + 1 : mapaX[x];
+            invX0[mapaX[x]] = std::min(invX0[mapaX[x]], x);
+            invX1[mapaX[x]] = std::max(invX1[mapaX[x]], x + 1);
+            invX0[x1] = std::min(invX0[x1], x);
+            invX1[x1] = std::max(invX1[x1], x + 1);
+        }
+        // Al Encoger, Alguna Columna Fuente Puede No Tocar Ninguna De
+        // Salida: Su Hueco Es El De La Siguiente, Para No Dejar Nada
+        // Sin Pintar Si Cambia Solo Ella.
+        for (int x = FB_W - 2; x >= 0; x--)
+            if (invX1[x] == 0)
+            {
+                invX0[x] = invX0[x + 1];
+                invX1[x] = invX1[x + 1];
+            }
+        mapaY.resize(h);
+        pesoY.resize(h);
+        for (int y = 0; y < h; y++)
+        {
+            int v = int(((y + 0.5) * FB_H / h - 0.5) * 256.0);
+            if (v < 0)
+                v = 0;
+            if (v > (FB_H - 1) * 256)
+                v = (FB_H - 1) * 256;
+            mapaY[y] = v >> 8;
+            pesoY[y] = v & 255;
+        }
+        if (int(inter.size()) != w * FB_H)
+            inter.resize(size_t(w) * FB_H);
+    }
+
+    // Que Columnas Cambiaron En Cada Fila Fuente. Sin Frame Anterior,
+    // Todo. Comparar Filas Con memcmp Es Barato Y La Mayoria Ni Se
+    // Mira Mas.
+    int cambio0[FB_H], cambio1[FB_H];
+    for (int sy = 0; sy < FB_H; sy++)
+    {
+        if (!fbAntes)
+        {
+            cambio0[sy] = 0;
+            cambio1[sy] = FB_W;
+            continue;
+        }
+        const uint32_t *fila = fb + sy * FB_W;
+        const uint32_t *antes = fbAntes + sy * FB_W;
+        if (std::memcmp(fila, antes, FB_W * sizeof(uint32_t)) == 0)
+        {
+            cambio0[sy] = FB_W;
+            cambio1[sy] = 0;
+            continue;
+        }
+        int x0 = 0, x1 = FB_W;
+        while (fila[x0] == antes[x0])
+            x0++;
+        while (fila[x1 - 1] == antes[x1 - 1])
+            x1--;
+        cambio0[sy] = x0;
+        cambio1[sy] = x1;
+    }
+
+    // Pasada Horizontal: Solo Las Filas Que Cambiaron Y Sus Vecinas,
+    // Que La Vertical Mezcla Cada Fila Con La Siguiente. El Tramo De
+    // Cada Fila Es La Union De Lo Cambiado En Ella Y En Sus Vecinas,
+    // Para Que La Vertical Nunca Lea Un Trozo Viejo.
+    for (int sy = 0; sy < FB_H; sy++)
+    {
+        int c0 = FB_W, c1 = 0;
+        for (int v = sy - 1; v <= sy + 1; v++)
+            if (v >= 0 && v < FB_H && cambio1[v] > cambio0[v])
+            {
+                c0 = std::min(c0, cambio0[v]);
+                c1 = std::max(c1, cambio1[v]);
+            }
+        if (c1 <= c0)
+            continue;
+        int xIni = invX0[c0], xFin = invX1[c1 - 1];
+        const uint32_t *fila = fb + sy * FB_W;
+        uint32_t *d = inter.data() + size_t(sy) * w;
+        for (int x = xIni; x < xFin; x++)
+        {
+            int x0 = mapaX[x];
+            int x1 = x0 + 1 < FB_W ? x0 + 1 : x0;
+            d[x] = mezclaPx(fila[x0], fila[x1], pesoX[x]);
+        }
+    }
+
+    // Pasada Vertical: Solo Las Filas De Salida Que Toca Lo Cambiado
+    // Y Solo Su Tramo De Columnas.
+    bool sse2 = tieneSSE2();
+    for (int y = 0; y < h; y++)
+    {
+        int y0 = mapaY[y], wy = pesoY[y];
+        int y1 = y0 + 1 < FB_H ? y0 + 1 : y0;
+        int c0 = FB_W, c1 = 0;
+        if (cambio1[y0] > cambio0[y0])
+        {
+            c0 = std::min(c0, cambio0[y0]);
+            c1 = std::max(c1, cambio1[y0]);
+        }
+        if (cambio1[y1] > cambio0[y1])
+        {
+            c0 = std::min(c0, cambio0[y1]);
+            c1 = std::max(c1, cambio1[y1]);
+        }
+        if (c1 <= c0)
+            continue;
+        int xIni = invX0[c0], xFin = invX1[c1 - 1];
+        const uint32_t *a = inter.data() + size_t(y0) * w;
+        const uint32_t *b = inter.data() + size_t(y1) * w;
+        uint32_t *d = dst + size_t(oy + y) * dstStride + ox;
+        if (wy == 0 || y0 == y1)
+        {
+            std::memcpy(d + xIni, a + xIni,
+                        size_t(xFin - xIni) * sizeof(uint32_t));
+            continue;
+        }
+        int x = xIni;
+#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
+        if (sse2)
+        {
+            __m128i cero = _mm_setzero_si128();
+            __m128i wa = _mm_set1_epi16(short(256 - wy));
+            __m128i wb = _mm_set1_epi16(short(wy));
+            for (; x + 4 <= xFin; x += 4)
+            {
+                __m128i pa = _mm_loadu_si128(
+                    reinterpret_cast<const __m128i *>(a + x));
+                __m128i pb = _mm_loadu_si128(
+                    reinterpret_cast<const __m128i *>(b + x));
+                __m128i a0 = _mm_unpacklo_epi8(pa, cero);
+                __m128i a1 = _mm_unpackhi_epi8(pa, cero);
+                __m128i b0 = _mm_unpacklo_epi8(pb, cero);
+                __m128i b1 = _mm_unpackhi_epi8(pb, cero);
+                __m128i r0 = _mm_srli_epi16(
+                    _mm_add_epi16(_mm_mullo_epi16(a0, wa),
+                                  _mm_mullo_epi16(b0, wb)),
+                    8);
+                __m128i r1 = _mm_srli_epi16(
+                    _mm_add_epi16(_mm_mullo_epi16(a1, wa),
+                                  _mm_mullo_epi16(b1, wb)),
+                    8);
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(d + x),
+                                 _mm_packus_epi16(r0, r1));
+            }
+        }
+#endif
+        for (; x < xFin; x++)
+            d[x] = mezclaPx(a[x], b[x], wy);
+    }
+}
 
 static void releaseBackBuffer()
 {
@@ -885,6 +1193,8 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BitBlt(hdc, 0, 0, std::min(g_backW, int(rcP.right)),
                    std::min(g_backH, int(rcP.bottom)), g_backDc, 0, 0,
                    SRCCOPY);
+            if (esAtomFlojo())
+                GdiFlush();
         }
         else
         {
@@ -1068,7 +1378,7 @@ static void dibujaAnimo(uint32_t n, uint16_t color565, double ta)
     g_gfx.text(160, y + 8, "... By M8AX ...", 16, blanco, 1);
 }
 
-static void dibujaAvisos(double timeSec)
+static bool dibujaAvisos(double timeSec)
 {
     bool ingles = false;
     if (g_leds.avisoBloqueVisible((int64_t)(timeSec * 1000.0), ingles))
@@ -1087,7 +1397,7 @@ static void dibujaAvisos(double timeSec)
         g_gfx.text(160, 115, l3, 24, c, 1);
         g_gfx.text(160, 160, "... By M8AX...", 16, col(255, 255, 255), 1);
         g_gfx.text(160, 185, "youtube.com/m8ax", 16, col(255, 255, 255), 1);
-        return;
+        return true;
     }
     static bool arranqueHecho = false;
     static int claveHecha = -1;
@@ -1166,11 +1476,11 @@ static void dibujaAvisos(double timeSec)
         {
             g_gfx.clearQueuedText();
             dibujaAnimo(animoRnd, animoColor, ta);
-            return;
+            return true;
         }
     }
     if (!navActiva)
-        return;
+        return false;
     g_gfx.clearQueuedText();
     g_gfx.fillRect(0, 0, FB_W, FB_H, col(0, 0, 0));
     if (t < 5.0)
@@ -1193,6 +1503,7 @@ static void dibujaAvisos(double timeSec)
         g_gfx.text(160, 85, mes == 12 ? "FELIZ NAVIDAD" : "HAPPY NEW YEAR",
                    24, c, 1);
     }
+    return true;
 }
 
 static void render(HWND hwnd, double timeSec)
@@ -1223,8 +1534,22 @@ static void render(HWND hwnd, double timeSec)
     g_gfx.beginFrame();
     ScreenContext ctx{g_gfx, g_miner->stats(), g_net->data(), g_cfg, g_input,
                       timeSec, g_screen, g_auto, g_miner->threadCount(), &g_state};
-    drawScreen(ctx);
-    dibujaAvisos(timeSec);
+    bool avisoActivo = false;
+    if (esAtomFlojo())
+    {
+        // En El Atom, Si Hay Aviso No Dibujo La Pantalla De Debajo Para
+        // Taparsela En Negro Acto Seguido: Esa CPU Va Para Minar Y El
+        // Driver De La Ion No Recibe El Salto De Pantalla Quieta A
+        // Presentar Todo De Golpe. Se Ve Exactamente Igual.
+        avisoActivo = dibujaAvisos(timeSec);
+        if (!avisoActivo)
+            drawScreen(ctx);
+    }
+    else
+    {
+        drawScreen(ctx);
+        avisoActivo = dibujaAvisos(timeSec);
+    }
     double factor = 1.0;
     bool blank = false;
     {
@@ -1268,8 +1593,9 @@ static void render(HWND hwnd, double timeSec)
         // Apagado. El Brillo Que Se Ve Mapea 15 -> 195 Y 255 -> 255 ( A 120
         // Se Veia Apagado De Mas ): Tenue De Noche, Pero Que Se Vea El
         // Color, Como El LED De La CYD. Y Un Brillo Blanco En La Esquina
-        // Cuando Esta Encendido.
-        if (!g_state.ledsOff.load())
+        // Cuando Esta Encendido. Con Aviso En Pantalla No Los Pinto:
+        // Salen Cuando Ya Estoy En El Programa, No Sobre La Navidad.
+        if (!avisoActivo && !g_state.ledsOff.load())
         {
             const uint8_t br[3] = {g_ledOut.r, g_ledOut.g, g_ledOut.b};
             const Color base[3] = {col(255, 0, 0), col(0, 255, 0), col(0, 90, 255)};
@@ -1403,14 +1729,61 @@ static void render(HWND hwnd, double timeSec)
         // Bandas Negras, En El Offscreen: No Se Ven Hasta El Blit. Solo
         // Si No Hay Composicion Por Capas, Que Esa Ya Las Trae Pintadas
         // En Su Base Cacheada Y Rellenar Otra Vez Es Gastar CPU.
-        RECT full{0, 0, cw0, ch0};
-        FillRect(hdc, &full, (HBRUSH)GetStockObject(BLACK_BRUSH));
-        bool ampliar = (g_scaleW != FB_W || g_scaleH != FB_H);
-        SetStretchBltMode(hdc, ampliar ? HALFTONE : COLORONCOLOR);
-        if (ampliar)
-            SetBrushOrgEx(hdc, 0, 0, nullptr);
-        StretchBlt(hdc, g_scaleX, g_scaleY, g_scaleW, g_scaleH,
-                   g_gfx.dc(), 0, 0, FB_W, FB_H, SRCCOPY);
+        if (esAtomFlojo())
+        {
+            // En Mi Atom Escalo Yo En Todas Las Pantallas, No Solo En
+            // El Aviso: El Driver De La Ion No Toca HALFTONE Nunca.
+            // Solo Rehago Lo Que Cambio Contra El Frame Anterior Si
+            // El Buffer Es El Mismo, La Letra No Se Ha Movido, El
+            // Brillo Es El Mismo Y Antes Tampoco Hubo Fondo Compuesto
+            // Por Capas. Si No, Entero. Sin Relleno Negro Antes, Que
+            // Pisaria Lo Que No Cambio Y Es Gastar CPU Para Nada: Mi
+            // Escalado Cubre La Ventana Entera.
+            bool parcial = conBuffer && g_backBits && !entero &&
+                           !antesCompuesto && mismoTamano &&
+                           factor == antesFactor && !g_animActiva &&
+                           fbAntes.size() == size_t(FB_W) * FB_H;
+            if (conBuffer && g_backBits)
+            {
+                escalaSoftwareAtom(g_gfx.pixels(),
+                                   parcial ? fbAntes.data() : nullptr,
+                                   g_backBits, g_backW, g_scaleX,
+                                   g_scaleY, g_scaleW, g_scaleH);
+            }
+            else
+            {
+                // Sin Doble Buffer Tampoco Uso StretchBlt En El Atom:
+                // Escalo A Un Buffer Mio Reutilizado Y Lo Pego De
+                // Golpe. Es El Caso Raro, Pero Nunca Pantalla Negra.
+                static std::vector<uint32_t> sinBuffer;
+                if (int(sinBuffer.size()) != cw0 * ch0)
+                    sinBuffer.resize(size_t(cw0) * ch0);
+                escalaSoftwareAtom(g_gfx.pixels(), nullptr,
+                                   sinBuffer.data(), cw0, g_scaleX,
+                                   g_scaleY, g_scaleW, g_scaleH);
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = cw0;
+                bi.bmiHeader.biHeight = -ch0;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                SetDIBitsToDevice(pantalla, 0, 0, cw0, ch0, 0, 0, 0,
+                                  ch0, sinBuffer.data(), &bi,
+                                  DIB_RGB_COLORS);
+            }
+        }
+        else
+        {
+            RECT full{0, 0, cw0, ch0};
+            FillRect(hdc, &full, (HBRUSH)GetStockObject(BLACK_BRUSH));
+            bool ampliar = (g_scaleW != FB_W || g_scaleH != FB_H);
+            SetStretchBltMode(hdc, ampliar ? HALFTONE : COLORONCOLOR);
+            if (ampliar)
+                SetBrushOrgEx(hdc, 0, 0, nullptr);
+            StretchBlt(hdc, g_scaleX, g_scaleY, g_scaleW, g_scaleH,
+                       g_gfx.dc(), 0, 0, FB_W, FB_H, SRCCOPY);
+        }
     }
     if (!blank)
         g_gfx.flushTextOverlay(hdc, g_scaleX, g_scaleY,
@@ -1418,6 +1791,8 @@ static void render(HWND hwnd, double timeSec)
                                double(g_scaleH) / FB_H, factor);
     if (conBuffer)
         BitBlt(pantalla, 0, 0, cw0, ch0, g_backDc, 0, 0, SRCCOPY);
+    if (esAtomFlojo())
+        GdiFlush(); // Que La Ion No Deje El Dibujo En Cola
     ReleaseDC(hwnd, pantalla);
     g_forzarFrame = false; // Ya Esta Presentado Entero, Vuelve La Cache
 
@@ -1493,7 +1868,12 @@ static void queWindowsNoMeFrene()
         }
     }
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // En El Atom El Hilo De La Ventana No Va Arriba Del Todo: Con Un
+    // Solo Nucleo Fisico, Si El Se Queda Con La CPU El Raton Y El
+    // Resto De Windows No Respiran. En Los Demas, Como Siempre.
+    SetThreadPriority(GetCurrentThread(),
+                      esAtomFlojo() ? THREAD_PRIORITY_NORMAL
+                                    : THREAD_PRIORITY_HIGHEST);
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR cmdLine, int cmdShow)
