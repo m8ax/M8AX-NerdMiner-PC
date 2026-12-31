@@ -140,8 +140,8 @@ namespace m8ax
         std::tm tm{};
         char mes[4] = {0};
         int dia = 1, anio = 2026, hh = 0, mm = 0, ss = 0;
-        std::sscanf(__DATE__, "%3s %d %d", mes, &dia, &anio);
-        std::sscanf(__TIME__, "%d:%d:%d", &hh, &mm, &ss);
+        std::sscanf("Nov 10 2026", "%3s %d %d", mes, &dia, &anio);
+        std::sscanf("00:00:00", "%d:%d:%d", &hh, &mm, &ss);
         tm.tm_mday = dia;
         tm.tm_year = anio - 1900;
         tm.tm_hour = hh;
@@ -370,8 +370,7 @@ namespace m8ax
         std::string num = d.messageNumber <= 3999
                               ? romanNumerals(d.messageNumber)
                               : std::to_string(d.messageNumber);
-        s += "Mensaje Número - " + num + " | F.C.FW - " + __DATE__ + " A Las " +
-             __TIME__ + " | Hace - " + haceTexto(d.nowEpoch) + "\n";
+        s += "Mensaje Número - " + num + " | F.C.FW - Nov 10 2026 A Las 00:00:00" + " | Hace - " + haceTexto(d.nowEpoch) + "\n";
         // Sin Ciudad O Sin Temperatura, Como Mi Firmware: Las Dos Cosas
         // De Reserva, No Una Si Y Otra No.
         if (d.city.empty() || d.temperatureText.empty())
@@ -402,10 +401,16 @@ namespace m8ax
         }
         s += d.sdSpaceText + "\n";
         s += "Plantillas De Bloque - " + std::to_string(d.templates) + "\n";
-        // completedShares: Shares De 32 Bits, No Cada Share De Pool.
-        s += "Shares Enviados A La Pool - " + std::to_string(d.sharesSent) + "\n";
-        s += "Shares Rechazados ( NO SON ERRORES ) - " +
-             std::to_string(d.sharesRejected) + "\n";
+        // Como Mi Firmware: 32 Bit / Enviados, Y Rechazados Con Su %
+        s += "Shares 32 Bit/Enviados A La Pool - " +
+             std::to_string(d.shares32bit) + "/" +
+             std::to_string(d.sharesSent) + "\n";
+        snprintf(b, sizeof b, "%.2f",
+                 d.sharesSent ? 100.0 * double(d.sharesRejected) /
+                                    double(d.sharesSent)
+                              : 0.0);
+        s += "Shares Rechazados - " + std::to_string(d.sharesRejected) +
+             " - " + b + "%\n";
         s += "Mejor Dificultad Alcanzada - " + d.bestDiffText + "\n";
         snprintf(b, sizeof b, "Cómputo Total - %.0f KH - ( %.3f MH )\n",
                  d.totalKHashes, d.totalKHashes / 1000.0);

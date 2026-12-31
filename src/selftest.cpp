@@ -80,6 +80,38 @@ namespace m8ax
         check("Umbral dificultad 1", difficultyThreshold(1.0) == 0x00000000FFFF0000ULL);
         check("Umbral dificultad baja satura",
               difficultyThreshold(1e-12) == ~0ULL);
+        // Bloque De Verdad: Hash Entero Contra El Target Del nbits.
+        check("Genesis es bloque con su nbits",
+              hashMeetsNbits(out, 0x1d00ffffu));
+        check("Genesis no es bloque con nbits mas duro",
+              !hashMeetsNbits(out, 0x1b00ffffu));
+        {
+            uint8_t justo[32] = {0};
+            justo[26] = 0xff;
+            justo[27] = 0xff;
+            uint8_t pasado[32] = {0};
+            pasado[28] = 1;
+            uint8_t bajo[32] = {0};
+            bajo[0] = 0xff;
+            bajo[1] = 0xff;
+            uint8_t bajoPasado[32] = {0};
+            bajoPasado[2] = 1;
+            check("Hash justo en el target es bloque",
+                  hashMeetsNbits(justo, 0x1d00ffffu) &&
+                      !hashMeetsNbits(pasado, 0x1d00ffffu));
+            check("Target pequeno mira los bytes bajos",
+                  hashMeetsNbits(bajo, 0x0300ffffu) &&
+                      !hashMeetsNbits(bajoPasado, 0x0300ffffu));
+            check("nbits roto no es bloque",
+                  !hashMeetsNbits(justo, 0) &&
+                      !hashMeetsNbits(justo, 0x1d80ffffu) &&
+                      !hashMeetsNbits(justo, 0x2300ffffu) &&
+                      !hashMeetsNbits(justo, 0x2200ffffu));
+        }
+        check("Dificultad de red del nbits genesis = 1",
+              nbitsDifficulty(0x1d00ffffu) == 1.0L &&
+                  nbitsDifficulty(0x1c00ffffu) == 256.0L &&
+                  nbitsDifficulty(0) == 0);
 
         // Motores SHA-256 De Bajo Nivel: Tienen Que Dar Lo Mismo Que El Escalar
         {
@@ -196,6 +228,9 @@ namespace m8ax
             d.hashrateMaxText = "15.00 MH/s";
             d.hashrateMinText = "1.00 MH/s";
             d.sdSpaceText = "Espacio Libre En El SSD - 100/200 MB";
+            d.shares32bit = 7;
+            d.sharesSent = 40;
+            d.sharesRejected = 3;
             d.pool = "pool.ejemplo";
             d.poolPort = 3334;
             d.wallet = "bc1qEJEMPLO";
@@ -214,6 +249,13 @@ namespace m8ax
             check("Telegram cabecera M8AX", msg.find("DATOS DE MINER") != std::string::npos);
             check("Telegram HR adaptativo", msg.find("HR Actual - 12.35 MH/s") != std::string::npos);
             check("Telegram worker", msg.find("Nombre Del Worker - M8AX-PC") != std::string::npos);
+            check("Telegram shares 32 bit/enviados como el firmware",
+                  msg.find("Shares 32 Bit/Enviados A La Pool - 7/40") !=
+                      std::string::npos);
+            check("Telegram rechazados con porcentaje",
+                  msg.find("Shares Rechazados - 3 - 7.50%") !=
+                          std::string::npos &&
+                      msg.find("NO SON ERRORES") == std::string::npos);
             check("Telegram halving", msg.find("Bloques Restantes Para Halving") != std::string::npos);
             check("Telegram bloque criptos", msg.find("PRECIOS CRIPTO (USDT)") != std::string::npos);
             check("Telegram cifras", msg.find("DE LAS CIFRAS") != std::string::npos);
@@ -349,20 +391,20 @@ namespace m8ax
                 check("LED 10/03 fiesta a tope, 11/03 normal tenue",
                       tope && o.b == LED_BRILLO_NOCHE);
             }
-            // Fiesta De Bloque Solo Si Valids Sube Con El Programa Abierto.
+            // Fiesta De Bloque Si Valids Sube, Aunque Sea Antes Del Primer Frame.
             {
                 LedController led;
-                LedOutput o0 = led.tick(reloj(0, 12, 2, 6, 15), 2000000, 5, 0, false, false);
+                LedOutput o0 = led.tick(reloj(0, 12, 2, 6, 15), 2000000, 0, 0, false, false);
                 bool sinFiesta = !led.fiestaActiva(0) && o0.beepMs == 0;
-                LedOutput o1 = led.tick(reloj(100, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                LedOutput o1b = led.tick(reloj(180, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                LedOutput o1c = led.tick(reloj(280, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                led.tick(reloj(360, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                led.tick(reloj(460, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                led.tick(reloj(540, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                LedOutput o2 = led.tick(reloj(30100, 12, 2, 6, 15), 2000000, 6, 0, false, false);
-                LedOutput o3 = led.tick(reloj(30200, 12, 2, 6, 15), 2000000, 6, 0, false, true);
-                LedOutput o4 = led.tick(reloj(60100, 12, 2, 6, 15), 2000000, 6, 0, false, false);
+                LedOutput o1 = led.tick(reloj(100, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                LedOutput o1b = led.tick(reloj(180, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                LedOutput o1c = led.tick(reloj(280, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                led.tick(reloj(360, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                led.tick(reloj(460, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                led.tick(reloj(540, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                LedOutput o2 = led.tick(reloj(30100, 12, 2, 6, 15), 2000000, 1, 0, false, false);
+                LedOutput o3 = led.tick(reloj(30200, 12, 2, 6, 15), 2000000, 1, 0, false, true);
+                LedOutput o4 = led.tick(reloj(60100, 12, 2, 6, 15), 2000000, 1, 0, false, false);
                 bool fiesta = led.fiestaActiva(100) &&
                               led.fiestaActiva(100 + LED_FIESTA_BLOQUE_MS - 1) &&
                               !led.fiestaActiva(100 + LED_FIESTA_BLOQUE_MS + 1);

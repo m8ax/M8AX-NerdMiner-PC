@@ -70,6 +70,7 @@ namespace m8ax
         void refreshLocalIp();
         void fetchBlockHeight();
         void maybeSendTelegram();
+        void maybeSendBlockTelegram();
         Config cfg_;
         MinerStats &stats_;
         AppState &state_;
@@ -77,11 +78,19 @@ namespace m8ax
         MarketData data_;
         std::atomic<bool> running_{false};
         std::thread thread_;
+        std::mutex startStopMutex_; // Que guardar config no duplique el hilo
         int64_t lastTelegram_ = 0;
         int64_t startEpoch_ = 0;
         int telegramNumber_ = 1;
         int cifrasGame_ = 0, cifrasHits_ = 0, cifrasMisses_ = 0;
         int telegramFailures_ = 0;
+        uint64_t validsSeen_ = 0; // Bloques ya avisados por Telegram
+        int64_t lastBlockTelegramTry_ = 0;
+        // Mensaje pendiente: los reintentos mandan este mismo, sin
+        // volver a guardarlo ni a contar otra partida de cifras.
+        std::string pendingTelegram_;
+        bool pendingTelegramSaved_ = false;
+        uint64_t pendingTelegramValids_ = 0;
         // La Localidad La Guardo 6 H, Como WX_GEO_REFRESCO_MS En Mi Firmware.
         int64_t geoEpoch_ = 0;
         double geoLat_ = 0, geoLon_ = 0;

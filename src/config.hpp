@@ -4,8 +4,19 @@
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <mutex>
+#include <system_error>
 #include <vector>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace m8ax
 {
@@ -62,11 +73,63 @@ namespace m8ax
         return s;
     }
 
+    // Escribo al lado y renombro encima: si se va la luz a medias,
+    // tu config.ini sigue entero y no a medio escribir. El temporal
+    // lleva nombre unico, que el menu y la web pueden guardar a la
+    // vez y no quiero que se pisen el mismo fichero.
+    static inline bool escribeAtomicoConfig(const std::string &path,
+                                            const std::string &todo)
+    {
+        if (path.empty())
+            return false;
+        static std::atomic<unsigned long long> contador{0};
+        for (int i = 0; i < 20; i++)
+        {
+            std::string tmp =
+                path + ".tmp" +
+                std::to_string((unsigned long long)
+                                   std::chrono::steady_clock::now()
+                                       .time_since_epoch()
+                                       .count()) +
+                "-" + std::to_string(++contador);
+            std::FILE *f = std::fopen(tmp.c_str(), "wbx");
+            if (!f)
+                continue;
+            bool ok = todo.empty() ||
+                      std::fwrite(todo.data(), 1, todo.size(), f) ==
+                          todo.size();
+            if (ok && std::fflush(f) != 0)
+                ok = false;
+            if (ok)
+            {
+#ifdef _WIN32
+                _commit(_fileno(f));
+#else
+                ::fsync(::fileno(f)); // Si el disco no quiere, sigo igual
+#endif
+            }
+            if (std::fclose(f) != 0)
+                ok = false;
+            if (!ok)
+            {
+                std::remove(tmp.c_str());
+                return false;
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmp, path, ec);
+            if (ec)
+            {
+                std::remove(tmp.c_str());
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
     static inline bool writeDefaultConfig(const std::string &path)
     {
-        std::ofstream f(path);
-        if (!f)
-            return false;
+        std::ostringstream f;
         f << "; ============================================================\n"
           << ";  M8AX NerdMiner PC - Configuración\n"
           << ";  Pon Tu Wallet Aquí Abajo, Que Si Dejas La De Ejemplo\n"
@@ -96,7 +159,7 @@ namespace m8ax
           << "puerto_web = 8080         ; 0 = Desactivado\n"
           << "usuario_web =             ; Opcional; Vacío = Sin Clave, Solo Red Local\n"
           << "clave_web =\n";
-        return true;
+        return escribeAtomicoConfig(path, f.str());
     }
 
     static inline Config loadConfig(const std::string &path)
@@ -106,7 +169,11 @@ namespace m8ax
         std::ifstream f(path);
         if (!f)
         {
-            writeDefaultConfig(path);
+            // Solo creo el de ejemplo si no hay fichero. Si el tuyo
+            // existe y no lo puedo leer, no te lo piso con el mio.
+            std::error_code ec;
+            if (!std::filesystem::exists(path, ec) && !ec)
+                writeDefaultConfig(path);
             return c;
         }
         std::string line;
@@ -119,11 +186,16 @@ namespace m8ax
                 line = line.substr(3);
             if (!line.empty() && line.back() == '\r')
                 line.pop_back();
-            size_t hashPos = line.find_first_of(";#");
             // Ojo: Un ';' Dentro De Una URL O Un Token No Es Comentario. Solo Si Va Tras Un Espacio.
-            if (hashPos != std::string::npos && hashPos > 0 &&
-                (line[hashPos - 1] == ' ' || line[hashPos - 1] == '\t'))
-                line = line.substr(0, hashPos);
+            for (size_t i = 1; i < line.size(); i++)
+            {
+                if ((line[i] == ';' || line[i] == '#') &&
+                    (line[i - 1] == ' ' || line[i - 1] == '\t'))
+                {
+                    line = line.substr(0, i);
+                    break;
+                }
+            }
             size_t eq = line.find('=');
             if (eq == std::string::npos)
                 continue;
@@ -193,25 +265,43 @@ namespace m8ax
         return c;
     }
 
-    // Grabo Mi Horario En El config.ini Cuando Lo Elijo En El Menu,
-    // Para Que Al Reiniciar Siga Igual. Solo Toco La Linea De
-    // horario: Ni La Wallet, Ni Los Comentarios, Ni El Orden De
-    // Nada. Si La Linea No Existe La Añado Debajo De [minero], Y
-    // Si El Fichero No Existe O No Se Puede Escribir, No Pasa Nada:
-    // El Horario Vale Para Esa Sesion Y Ya Esta, Sin Errores En
-    // Pantalla Que No Vienen A Cuento.
-    static inline bool guardaHorarioEnConfig(const std::string &path, int horario)
+    // Grabo un numero en mi config.ini tocando solo su linea: ni la
+    // password, ni el motor, ni la latitud/longitud/ciudad que hayas
+    // puesto a mano, ni los comentarios. Si la clave esta repetida
+    // toco la ultima, que es la que vale al leerlo. Si no esta, la
+    // meto debajo de su seccion. Y si el fichero no existe o no lo
+    // puedo leer no invento uno a medias: vale para esta sesion.
+    static inline bool guardaNumeroEnConfig(const std::string &path,
+                                            const std::string &clave,
+                                            const std::string &seccion,
+                                            int valor,
+                                            const std::string &lineaNueva)
     {
-        if (path.empty() || horario < 1 || horario > 3)
+        if (path.empty())
             return false;
+        // El menu y la web guardan por aqui: de uno en uno, que si
+        // leen a la vez el segundo pisa el cambio del primero.
+        static std::mutex candado;
+        std::lock_guard<std::mutex> lk(candado);
         std::ifstream in(path, std::ios::binary);
         if (!in)
             return false;
-        std::ostringstream ss;
-        ss << in.rdbuf();
+        std::string todo;
+        char trozo[8192];
+        while (in)
+        {
+            in.read(trozo, sizeof trozo);
+            todo.append(trozo, size_t(in.gcount()));
+            if (todo.size() > size_t(1024) * 1024)
+                return false; // Eso ya no es un config.ini normal
+        }
+        if (in.bad())
+            return false;
         in.close();
-        std::string todo = ss.str();
 
+        std::string salto = todo.find("\r\n") != std::string::npos
+                                ? "\r\n"
+                                : "\n";
         // Parto El Fichero En Lineas Y Guardo El Final De Cada Una Como
         // Estaba. Si Tu config.ini Va Con CRLF Sigue Con CRLF Y Si Va Con
         // LF Sigue Con LF, Que Si Te Lo Cambio Luego Se Te Jode El Fichero.
@@ -228,68 +318,106 @@ namespace m8ax
             i = fin + 1;
         }
 
-        auto enMinusculas = [](std::string s)
+        auto enMinusculas = [](std::string v)
         {
-            std::transform(s.begin(), s.end(), s.begin(),
+            std::transform(v.begin(), v.end(), v.begin(),
                            [](unsigned char ch)
                            { return char(std::tolower(ch)); });
-            return s;
+            return v;
         };
 
-        bool hecho = false;
-        int lineaMinero = -1;
-        for (size_t li = 0; li < lineas.size() && !hecho; li++)
+        int donde = -1, cabecera = -1;
+        for (size_t li = 0; li < lineas.size(); li++)
         {
             std::string sinFinal = lineas[li];
             while (!sinFinal.empty() &&
                    (sinFinal.back() == '\n' || sinFinal.back() == '\r'))
                 sinFinal.pop_back();
-            std::string limpia = trimStr(sinFinal);
-            if (enMinusculas(limpia) == "[minero]")
+            size_t base = 0; // BOM del Bloc de notas en la primera linea
+            if (li == 0 && sinFinal.size() >= 3 &&
+                (unsigned char)sinFinal[0] == 0xEF &&
+                (unsigned char)sinFinal[1] == 0xBB &&
+                (unsigned char)sinFinal[2] == 0xBF)
+                base = 3;
+            std::string limpia = trimStr(sinFinal.substr(base));
+            if (limpia.empty() || limpia[0] == ';' || limpia[0] == '#')
+                continue; // Un comentario no es mi clave
+            if (limpia.front() == '[' && limpia.back() == ']')
             {
-                lineaMinero = int(li);
+                if (cabecera < 0 &&
+                    enMinusculas(trimStr(limpia.substr(
+                        1, limpia.size() - 2))) == seccion)
+                    cabecera = int(li);
                 continue;
             }
-            size_t eq = sinFinal.find('=');
+            size_t eq = sinFinal.find('=', base);
             if (eq == std::string::npos)
                 continue;
-            if (enMinusculas(trimStr(sinFinal.substr(0, eq))) != "horario")
-                continue;
-            // Cambio Solo El Numero De Despues Del Igual Y Dejo El
-            // Resto De La Linea Como Estaba, Comentario Incluido.
-            size_t p = eq + 1;
-            while (p < sinFinal.size() &&
-                   (sinFinal[p] == ' ' || sinFinal[p] == '\t'))
-                p++;
-            size_t q = p;
-            if (q < sinFinal.size() && (sinFinal[q] == '-' || sinFinal[q] == '+'))
-                q++;
-            while (q < sinFinal.size() &&
-                   std::isdigit((unsigned char)sinFinal[q]))
-                q++;
-            std::string nueva = sinFinal.substr(0, p) +
-                                std::to_string(horario) + sinFinal.substr(q);
-            std::string final = lineas[li].size() > sinFinal.size()
-                                    ? lineas[li].substr(sinFinal.size())
-                                    : "\n";
-            lineas[li] = nueva + final;
-            hecho = true;
-        }
-        if (!hecho)
-        {
-            std::string nueva = "horario = " + std::to_string(horario) +
-                                "          ; 1 = Minar Todo El Tiempo, 2 = Minar Por El Día De 8h A 20h, 3 = Minar De 20h A 8h Por La Noche\n";
-            if (lineaMinero >= 0)
-                lineas.insert(lineas.begin() + lineaMinero + 1, nueva);
-            else
-                lineas.push_back(nueva);
+            if (enMinusculas(trimStr(sinFinal.substr(base, eq - base))) ==
+                clave)
+                donde = int(li);
         }
 
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        if (!out)
-            return false;
+        if (donde >= 0)
+        {
+            // Cambio solo el numero de despues del igual y dejo el
+            // resto de la linea como estaba, comentario incluido.
+            std::string &linea = lineas[size_t(donde)];
+            size_t p = linea.find('=') + 1;
+            while (p < linea.size() &&
+                   (linea[p] == ' ' || linea[p] == '\t'))
+                p++;
+            size_t q = p;
+            while (q < linea.size() &&
+                   std::string(" \t\r\n;#").find(linea[q]) ==
+                       std::string::npos)
+                q++;
+            linea.replace(p, q - p, std::to_string(valor));
+        }
+        else if (cabecera >= 0)
+        {
+            if (lineas[size_t(cabecera)].empty() ||
+                lineas[size_t(cabecera)].back() != '\n')
+                lineas[size_t(cabecera)] += salto;
+            lineas.insert(lineas.begin() + cabecera + 1,
+                          lineaNueva + salto);
+        }
+        else
+        {
+            if (!todo.empty() && todo.back() != '\n')
+                lineas.push_back(salto);
+            if (!todo.empty())
+                lineas.push_back(salto);
+            lineas.push_back("[" + seccion + "]" + salto);
+            lineas.push_back(lineaNueva + salto);
+        }
+
+        std::string salida;
         for (const std::string &l : lineas)
-            out << l;
-        return bool(out);
+            salida += l;
+        return escribeAtomicoConfig(path, salida);
     }
+
+    static inline bool guardaHorarioEnConfig(const std::string &path,
+                                             int horario)
+    {
+        if (horario < 1 || horario > 3)
+            return false;
+        return guardaNumeroEnConfig(
+            path, "horario", "minero", horario,
+            "horario = " + std::to_string(horario) +
+                "          ; 1 = Minar Todo El Tiempo, 2 = Minar Por El Día De 8h A 20h, 3 = Minar De 20h A 8h Por La Noche");
+    }
+
+    static inline bool guardaMinutosTelegramEnConfig(
+        const std::string &path, int minutos)
+    {
+        if (minutos < 5 || minutos > 1440)
+            return false;
+        return guardaNumeroEnConfig(
+            path, "cada_minutos", "telegram", minutos,
+            "cada_minutos = " + std::to_string(minutos) +
+                "        ; De 5 A 1440 ( 5 Min A 24 H ); Si Pones Otro Número, Lo Ajusto");
+    }
+
 }

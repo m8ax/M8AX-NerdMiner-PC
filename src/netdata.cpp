@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -30,6 +31,15 @@
 namespace m8ax
 {
 
+    // Lo que me queda de plazo, en ms. 0 si ya se me acabo.
+    static int64_t quedaMs(std::chrono::steady_clock::time_point fin)
+    {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      fin - std::chrono::steady_clock::now())
+                      .count();
+        return ms > 0 ? int64_t(ms) : 0;
+    }
+
 #ifdef _WIN32
     static std::wstring widen(const std::string &s)
     {
@@ -48,6 +58,7 @@ namespace m8ax
                                           DWORD tls)
     {
         std::string result;
+        auto inicioHttp = std::chrono::steady_clock::now();
         HINTERNET session = WinHttpOpen(L"M8AX-NerdMiner-PC/1.0",
                                         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -86,9 +97,16 @@ namespace m8ax
                     DWORD read = 0;
                     while (WinHttpReadData(req, buf, sizeof buf, &read) && read > 0)
                     {
+                        // 15 s en total, no por trozo que gotee.
+                        if (std::chrono::steady_clock::now() - inicioHttp >
+                            std::chrono::seconds(15))
+                            break;
                         result.append(buf, read);
                         if (result.size() > 2 * 1024 * 1024)
+                        {
+                            result.resize(2 * 1024 * 1024);
                             break;
+                        }
                     }
                 }
                 WinHttpCloseHandle(req);
@@ -130,30 +148,78 @@ namespace m8ax
         if (getaddrinfo(host.c_str(), "80", &hints, &res) != 0 || !res)
             return "";
         std::string out;
-        for (addrinfo *ai = res; ai && out.empty(); ai = ai->ai_next)
+        // 8 s en total entre todas las direcciones, no 5 s por trozo:
+        // si el servidor gotea, no me retrasa Telegram eternamente.
+        auto finDirecto = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(8);
+        for (addrinfo *ai = res; ai && out.empty() && quedaMs(finDirecto) > 0;
+             ai = ai->ai_next)
         {
             SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (s == INVALID_SOCKET)
                 continue;
-            DWORD timeout = 5000; // Como wxGeo: Connect Y Read, 5 s
+            DWORD timeout = DWORD(std::min<int64_t>(5000, quedaMs(finDirecto)));
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout,
                        sizeof timeout);
             setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout,
                        sizeof timeout);
-            if (connect(s, ai->ai_addr, int(ai->ai_addrlen)) == 0)
+            // Connect sin bloquear: el timeout de envio no lo corta
+            // y un servidor que no contesta me dejaba colgado.
+            u_long noBloquea = 1;
+            ioctlsocket(s, FIONBIO, &noBloquea);
+            bool conectado =
+                connect(s, ai->ai_addr, int(ai->ai_addrlen)) == 0;
+            if (!conectado && WSAGetLastError() == WSAEWOULDBLOCK)
+            {
+                fd_set escribe;
+                FD_ZERO(&escribe);
+                FD_SET(s, &escribe);
+                int64_t queda = quedaMs(finDirecto);
+                timeval tv{long(queda / 1000), long((queda % 1000) * 1000)};
+                if (select(0, nullptr, &escribe, nullptr, &tv) > 0)
+                {
+                    int error = 0;
+                    int errorLen = sizeof error;
+                    conectado = getsockopt(s, SOL_SOCKET, SO_ERROR,
+                                           (char *)&error, &errorLen) == 0 &&
+                                error == 0;
+                }
+            }
+            noBloquea = 0;
+            ioctlsocket(s, FIONBIO, &noBloquea);
+            if (conectado)
             {
                 std::string req = "GET " + path + " HTTP/1.0\r\nHost: " + host +
                                   "\r\nConnection: close\r\n\r\n";
-                if (send(s, req.data(), int(req.size()), 0) ==
-                    int(req.size()))
+                size_t enviado = 0;
+                while (enviado < req.size() && quedaMs(finDirecto) > 0)
+                {
+                    DWORD to = DWORD(quedaMs(finDirecto));
+                    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO,
+                               (const char *)&to, sizeof to);
+                    int n = send(s, req.data() + enviado,
+                                 int(req.size() - enviado), 0);
+                    if (n <= 0)
+                        break;
+                    enviado += size_t(n);
+                }
+                if (enviado == req.size())
                 {
                     char buf[4096];
-                    int n;
-                    while ((n = recv(s, buf, sizeof buf, 0)) > 0)
+                    while (quedaMs(finDirecto) > 0)
                     {
+                        DWORD to = DWORD(quedaMs(finDirecto));
+                        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+                                   (const char *)&to, sizeof to);
+                        int n = recv(s, buf, sizeof buf, 0);
+                        if (n <= 0)
+                            break;
                         out.append(buf, size_t(n));
                         if (out.size() > 256 * 1024)
+                        {
+                            out.clear(); // Parcial no me vale
                             break;
+                        }
                     }
                 }
             }
@@ -305,7 +371,11 @@ namespace m8ax
         p = s.find_first_of("-0123456789.", p + key.size());
         if (p == std::string::npos)
             return false;
-        out = std::strtod(s.c_str() + p, nullptr);
+        char *finNum = nullptr;
+        double v = std::strtod(s.c_str() + p, &finNum);
+        if (finNum == s.c_str() + p || !std::isfinite(v))
+            return false;
+        out = v;
         return true;
     }
     static std::string jsonStr(const std::string &s, const std::string &key)
@@ -372,6 +442,8 @@ namespace m8ax
             }
             else
                 out += c;
+            if (out.size() > 4096)
+                return out.substr(0, 4096);
         }
         return "";
     }
@@ -433,7 +505,8 @@ namespace m8ax
     }
 
     NetDataService::NetDataService(const Config &cfg, MinerStats &stats, AppState &state, SdCard &sd)
-        : cfg_(cfg), stats_(stats), state_(state), sd_(sd) {}
+        : cfg_(cfg), stats_(stats), state_(state), sd_(sd),
+          validsSeen_(uint64_t(stats.valids.load())) {}
     NetDataService::~NetDataService() { stop(); }
 
     void NetDataService::refreshLocalIp()
@@ -454,18 +527,32 @@ namespace m8ax
     }
     void NetDataService::start()
     {
+        std::lock_guard<std::mutex> lkArranque(startStopMutex_);
         if (running_.exchange(true))
             return;
         // RAM Ya Desde El Primer Frame De La Pantalla 1, Sin Esperar Al Hilo.
         state_.ramLibreMB.store(leerRamLibreMB());
         state_.ramTotalMB.store(leerRamTotalMB());
         refreshLocalIp();
-        lastTelegram_ = nowEpoch();
-        startEpoch_ = lastTelegram_;
-        thread_ = std::thread(&NetDataService::loop, this);
+        // Solo la primera vez: si guardo config y esto rearranca,
+        // no reinicio la cuenta ni duplico el Telegram.
+        if (startEpoch_ == 0)
+        {
+            lastTelegram_ = nowEpoch();
+            startEpoch_ = lastTelegram_;
+        }
+        try
+        {
+            thread_ = std::thread(&NetDataService::loop, this);
+        }
+        catch (...)
+        {
+            running_ = false; // Sin hilo no me quedo marcado como vivo
+        }
     }
     void NetDataService::stop()
     {
+        std::lock_guard<std::mutex> lkArranque(startStopMutex_);
         if (!running_.exchange(false))
             return;
         if (thread_.joinable())
@@ -477,30 +564,51 @@ namespace m8ax
         int tick = 0;
         while (running_)
         {
-            state_.ramLibreMB.store(leerRamLibreMB());
-            state_.ramTotalMB.store(leerRamTotalMB());
-            if (tick % 6 == 0)
+            try
             {
-                fetchPrices();
-                fetchBlockHeight();
+                state_.ramLibreMB.store(leerRamLibreMB());
+                state_.ramTotalMB.store(leerRamTotalMB());
+                // Telegram primero y entre tandas: una tanda que gotea
+                // no me lo deja esperando detras de todas las demas.
+                maybeSendTelegram();
+                maybeSendBlockTelegram();
+                if (tick % 6 == 0)
+                {
+                    fetchPrices();
+                    maybeSendTelegram();
+                    maybeSendBlockTelegram();
+                    fetchBlockHeight();
+                    maybeSendTelegram();
+                    maybeSendBlockTelegram();
+                }
+                // Cada 10 Min Mas O Menos: Clima Y Geo, Cita Nueva E IP Local.
+                if (tick % 60 == 0)
+                {
+                    refreshLocalIp();
+                    fetchWeather();
+                    maybeSendTelegram();
+                    maybeSendBlockTelegram();
+                    fetchQuote();
+                    maybeSendTelegram();
+                    maybeSendBlockTelegram();
+                }
+                // Noticias Cada 10 Min, Pero Sin Ninguna Reintento Cada 60 s.
+                bool sinNoticias;
+                {
+                    std::lock_guard<std::mutex> lk(data_.mutex);
+                    sinNoticias = data_.news.empty();
+                }
+                if (tick % 60 == 0 || (sinNoticias && tick % 6 == 0))
+                    fetchNews();
+                maybeSendTelegram();
+                maybeSendBlockTelegram();
+                tick++;
             }
-            // Cada 10 Min Mas O Menos: Clima Y Geo, Cita Nueva E IP Local.
-            if (tick % 60 == 0)
+            catch (...)
             {
-                refreshLocalIp();
-                fetchWeather();
-                fetchQuote();
+                // Un fallo de red o de memoria no me mata el hilo:
+                // los datos buenos se quedan y reintento al siguiente.
             }
-            // Noticias Cada 10 Min, Pero Sin Ninguna Reintento Cada 60 s.
-            bool sinNoticias;
-            {
-                std::lock_guard<std::mutex> lk(data_.mutex);
-                sinNoticias = data_.news.empty();
-            }
-            if (tick % 60 == 0 || (sinNoticias && tick % 6 == 0))
-                fetchNews();
-            maybeSendTelegram();
-            tick++;
             for (int i = 0; i < 100 && running_; i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -538,6 +646,9 @@ namespace m8ax
             prices.emplace_back(sym, price);
             changes.emplace_back(sym, change);
         }
+        maybeSendBlockTelegram();
+        if (!running_)
+            return;
         std::string klines = httpRequest(
             "api.binance.com",
             "/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=24", true);
@@ -565,13 +676,17 @@ namespace m8ax
                         close = klines.substr(q + 1, e - q - 1);
                     q = e + 1;
                 }
-                if (!close.empty())
-                    history.push_back(std::atof(close.c_str()));
+                double cierre = close.empty() ? 0 : std::atof(close.c_str());
+                if (cierre > 0 && std::isfinite(cierre))
+                    history.push_back(cierre);
                 p = q;
                 if (history.size() > 30)
                     break;
             }
         }
+        maybeSendBlockTelegram();
+        if (!running_)
+            return;
         std::string eur = httpRequest("api.binance.com",
                                       "/api/v3/ticker/price?symbol=BTCEUR", true);
         double btcEur = 0;
@@ -579,6 +694,9 @@ namespace m8ax
 
         // Variaciones De BTC De 1 Dia Y 1 Semana ( Velas Diarias ), Como El Firmware
         std::string varDay, varWeek;
+        maybeSendBlockTelegram();
+        if (!running_)
+            return;
         std::string daily = httpRequest(
             "api.binance.com", "/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=8", true);
         if (!daily.empty() && !prices.empty() && prices[0].second > 0)
@@ -604,8 +722,9 @@ namespace m8ax
                         close = daily.substr(q + 1, e - q - 1);
                     q = e + 1;
                 }
-                if (!close.empty())
-                    closes.push_back(std::atof(close.c_str()));
+                double cierre = close.empty() ? 0 : std::atof(close.c_str());
+                if (cierre > 0 && std::isfinite(cierre))
+                    closes.push_back(cierre);
                 p = q;
                 if (closes.size() > 10)
                     break;
@@ -630,17 +749,33 @@ namespace m8ax
             data_.variationDay = varDay;
         if (!varWeek.empty())
             data_.variationWeek = varWeek;
-        data_.prices = prices;
-        data_.priceChanges = changes;
+        // Fusiono: el simbolo que no venga o venga a 0 conserva
+        // el precio bueno anterior, no se pone a cero.
+        if (data_.prices.size() != prices.size())
+            data_.prices.resize(prices.size());
+        if (data_.priceChanges.size() != changes.size())
+            data_.priceChanges.resize(changes.size());
+        bool algunoBueno = false;
+        for (size_t i = 0; i < prices.size(); i++)
+        {
+            if (prices[i].second > 0 && std::isfinite(prices[i].second))
+            {
+                data_.prices[i] = prices[i];
+                data_.priceChanges[i] = changes[i];
+                algunoBueno = true;
+            }
+            else if (data_.prices[i].first.empty())
+                data_.prices[i] = prices[i];
+        }
         if (!prices.empty() && prices[0].second > 0)
         {
             data_.btcUsd = prices[0].second;
             data_.btcChange24h = changes[0].second;
             data_.online = true;
         }
-        if (btcEur > 0)
+        if (btcEur > 0 && std::isfinite(btcEur))
             data_.btcEur = btcEur;
-        if (!prices.empty() && prices[0].second > 0)
+        if (algunoBueno)
             data_.cryptoOkEpoch = nowEpoch();
         if (history.size() >= 2)
             data_.btcHistory24h = history;
@@ -650,20 +785,30 @@ namespace m8ax
     {
         // La Altura Para Mi Halving La Busco En Varios Sitios, En Este
         // Orden. Si Uno No Contesta En Mi Atom, Pruebo El Siguiente.
+        auto alturaTexto = [](const std::string &body) -> int64_t {
+            size_t ini = body.find_first_not_of(" \t\r\n");
+            if (ini == std::string::npos ||
+                !std::isdigit((unsigned char)body[ini]))
+                return 0;
+            return std::atoll(body.c_str() + ini);
+        };
         std::string body = httpRequest("mempool.space", "/api/blocks/tip/height", true);
-        int64_t h = body.empty() ? 0 : std::atoll(body.c_str());
-        if (h <= 0)
+        int64_t h = alturaTexto(body);
+        if (h <= 0 && running_)
         {
+            maybeSendBlockTelegram();
             body = httpRequest("blockstream.info", "/api/blocks/tip/height", true);
-            h = body.empty() ? 0 : std::atoll(body.c_str());
+            h = alturaTexto(body);
         }
-        if (h <= 0)
+        if (h <= 0 && running_)
         {
+            maybeSendBlockTelegram();
             body = httpRequest("blockchain.info", "/q/getblockcount", true);
-            h = body.empty() ? 0 : std::atoll(body.c_str());
+            h = alturaTexto(body);
         }
-        if (h <= 0)
+        if (h <= 0 && running_)
         {
+            maybeSendBlockTelegram();
             body = httpRequest("api.blockcypher.com", "/v1/btc/main", true);
             size_t pos = body.find("\"height\"");
             if (pos != std::string::npos)
@@ -673,8 +818,9 @@ namespace m8ax
                     h = std::atoll(body.c_str() + pos + 1);
             }
         }
-        if (h <= 0)
+        if (h <= 0 && running_)
         {
+            maybeSendBlockTelegram();
             body = httpRequest("api.blockchair.com", "/bitcoin/stats", true);
             size_t pos = body.find("\"blocks\"");
             if (pos != std::string::npos)
@@ -687,7 +833,10 @@ namespace m8ax
         if (h > 0)
         {
             std::lock_guard<std::mutex> lk(data_.mutex);
-            data_.blockHeight = h;
+            // Una fuente atrasada o con basura no me baja la altura
+            // buena que ya tenia; un reorg de pocos bloques si pasa.
+            if (data_.blockHeight == 0 || h + 6 >= data_.blockHeight)
+                data_.blockHeight = h;
         }
     }
 
@@ -804,9 +953,10 @@ namespace m8ax
             if (!ip.empty())
             {
                 // obtenHoraPorIP(): Hasta 5 Intentos, timezone.utc "+01:00"
-                for (int intento = 1; intento <= 5 && utcOffset == 999;
-                     intento++)
+                for (int intento = 1;
+                     intento <= 5 && utcOffset == 999 && running_; intento++)
                 {
+                    maybeSendBlockTelegram();
                     std::string tz = httpGetDirectoIpv4("ipwho.is", "/" + ip);
                     size_t u = tz.find("\"utc\"");
                     if (u != std::string::npos)
@@ -825,6 +975,11 @@ namespace m8ax
                     }
                 }
             }
+            if (lat < -90 || lat > 90 || lon < -180 || lon > 180 ||
+                !std::isfinite(lat) || !std::isfinite(lon))
+                lat = lon = 0;
+            if (city.size() > 128)
+                city.resize(128);
             if (lat != 0 || lon != 0)
             {
                 geoEpoch_ = ahora;
@@ -886,9 +1041,13 @@ namespace m8ax
                  "precipitation_probability_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=4",
                  lat, lon);
         // Open-Meteo: Primero HTTPS Y, Si Falla, HTTP. El Firmware Prueba Los Dos.
+        maybeSendBlockTelegram();
         std::string body = httpRequest("api.open-meteo.com", path, true);
-        if (body.empty())
+        if (body.empty() && running_)
+        {
+            maybeSendBlockTelegram();
             body = httpRequest("api.open-meteo.com", path, false);
+        }
         if (body.empty())
         {
             state_.log("M8AX - Tiempo: Open-Meteo No Contesta (La Localidad Si Esta Guardada)");
@@ -899,25 +1058,34 @@ namespace m8ax
         double sens = -1, nubes = -1, vientoDir = -1, racha = -1;
         double precip = -1, lluvia = -1;
         size_t cur = body.find("\"current\"");
+        bool okTemp = false, okHum = false, okSens = false, okPres = false;
+        bool okNubes = false, okWind = false, okDir = false, okRacha = false;
+        bool okPrecip = false, okLluvia = false, okCode = false, okUv = false;
         if (cur != std::string::npos)
         {
-            jsonNum(body, "\"temperature_2m\"", temp, cur);
-            jsonNum(body, "\"relative_humidity_2m\"", hum, cur);
-            jsonNum(body, "\"apparent_temperature\"", sens, cur);
-            jsonNum(body, "\"surface_pressure\"", pres, cur);
-            jsonNum(body, "\"cloud_cover\"", nubes, cur);
-            jsonNum(body, "\"wind_speed_10m\"", wind, cur);
-            jsonNum(body, "\"wind_direction_10m\"", vientoDir, cur);
-            jsonNum(body, "\"wind_gusts_10m\"", racha, cur);
-            jsonNum(body, "\"precipitation\"", precip, cur);
-            jsonNum(body, "\"rain\"", lluvia, cur);
-            jsonNum(body, "\"weather_code\"", code, cur);
+            okTemp = jsonNum(body, "\"temperature_2m\"", temp, cur);
+            okHum = jsonNum(body, "\"relative_humidity_2m\"", hum, cur);
+            okSens = jsonNum(body, "\"apparent_temperature\"", sens, cur);
+            okPres = jsonNum(body, "\"surface_pressure\"", pres, cur);
+            okNubes = jsonNum(body, "\"cloud_cover\"", nubes, cur);
+            okWind = jsonNum(body, "\"wind_speed_10m\"", wind, cur);
+            okDir = jsonNum(body, "\"wind_direction_10m\"", vientoDir, cur);
+            okRacha = jsonNum(body, "\"wind_gusts_10m\"", racha, cur);
+            okPrecip = jsonNum(body, "\"precipitation\"", precip, cur);
+            okLluvia = jsonNum(body, "\"rain\"", lluvia, cur);
+            okCode = jsonNum(body, "\"weather_code\"", code, cur);
+        }
+        if (!okTemp)
+        {
+            // Basura o error: me quedo con el clima bueno anterior
+            state_.log("M8AX - Tiempo: Open-Meteo No Contesta (La Localidad Si Esta Guardada)");
+            return;
         }
         std::vector<std::string> forecast;
         size_t daily = body.find("\"daily\"");
         if (daily != std::string::npos)
         {
-            jsonNum(body, "\"uv_index_max\"", uv, daily);
+            okUv = jsonNum(body, "\"uv_index_max\"", uv, daily);
             auto parseArray = [&](const char *key)
             {
                 std::vector<double> vals;
@@ -930,12 +1098,19 @@ namespace m8ax
                     return vals;
                 std::string arr = body.substr(p, e - p);
                 const char *s = arr.c_str();
-                while (*s)
+                while (*s && vals.size() < 8)
                 {
                     if (std::isdigit((unsigned char)*s) || *s == '-')
                     {
                         char *end = nullptr;
-                        vals.push_back(std::strtod(s, &end));
+                        double v = std::strtod(s, &end);
+                        if (end == s)
+                        {
+                            s++;
+                            continue;
+                        }
+                        if (std::isfinite(v))
+                            vals.push_back(v);
                         s = end;
                     }
                     else
@@ -959,32 +1134,25 @@ namespace m8ax
         std::lock_guard<std::mutex> lk(data_.mutex);
         if (!city.empty())
             data_.city = city;
+        // Solo piso lo que ha venido; lo demas se queda como estaba
         data_.temperature = temp;
-        data_.humidity = hum;
-        data_.apparentTemperature = sens;
-        data_.pressure = pres;
-        data_.cloudCover = nubes;
-        data_.wind = wind;
-        data_.windDirection = vientoDir;
-        data_.windGusts = racha;
-        data_.precipitation = precip;
-        data_.rain = lluvia;
-        data_.uv = uv;
-        data_.weatherCode = int(code);
-        data_.forecast = forecast;
+        if (okHum) data_.humidity = hum;
+        if (okSens) data_.apparentTemperature = sens;
+        if (okPres) data_.pressure = pres;
+        if (okNubes) data_.cloudCover = nubes;
+        if (okWind) data_.wind = wind;
+        if (okDir) data_.windDirection = vientoDir;
+        if (okRacha) data_.windGusts = racha;
+        if (okPrecip) data_.precipitation = precip;
+        if (okLluvia) data_.rain = lluvia;
+        if (okUv) data_.uv = uv;
+        if (okCode) data_.weatherCode = int(code);
+        if (!forecast.empty())
+            data_.forecast = forecast;
         data_.weatherOk = true;
         data_.weatherUpdatedEpoch = int64_t(std::time(nullptr));
         if (!publicIp.empty())
             data_.publicIp = publicIp;
-        auto hhmm = [&](const char *key)
-        {
-            size_t p = body.find(key, daily);
-            if (p == std::string::npos)
-                return std::string();
-            p = body.find('T', p);
-            return p == std::string::npos ? std::string() : body.substr(p + 1, 5);
-        };
-        (void)hhmm;
         {
             std::string sr, ss;
             int off = utcOffset != 999 ? utcOffset : data_.utcOffsetHours;
@@ -1001,8 +1169,9 @@ namespace m8ax
         snprintf(wxLog, sizeof wxLog,
                  "M8AX - Tiempo: %s %.1fC Hum %.0f%% Nubes %.0f%% Viento %.0f km/h "
                  "Dir %.0f Racha %.0f Lluvia %.1f mm Pres %.0f hPa",
-                 data_.city.c_str(), temp, hum, nubes, wind, vientoDir, racha,
-                 precip, pres);
+                 data_.city.c_str(), data_.temperature, data_.humidity,
+                 data_.cloudCover, data_.wind, data_.windDirection,
+                 data_.windGusts, data_.precipitation, data_.pressure);
         state_.log(wxLog);
     }
 
@@ -1015,6 +1184,7 @@ namespace m8ax
             "Que Demos, Siempre Tendremos El Culo Atras ... )\n\n- M8AX";
         for (int intento = 1; intento <= 5 && running_; intento++)
         {
+            maybeSendBlockTelegram();
             std::string body = httpRequest("dummyjson.com", "/quotes/random", true);
             std::string text = jsonStrEscaped(body, "\"quote\"");
             std::string author = jsonStrEscaped(body, "\"author\"");
@@ -1060,6 +1230,7 @@ namespace m8ax
         for (int intento = 0; intento < total && running_; intento++)
         {
             int indice = (inicio + intento) % total;
+            maybeSendBlockTelegram();
             std::string body = httpRequest("cointelegraph.com", feeds[indice], true);
             if (body.empty())
                 continue;
@@ -1070,6 +1241,7 @@ namespace m8ax
                 p = body.find("<item>", p);
                 if (p == std::string::npos)
                     break;
+                size_t item = p;
                 size_t t = body.find("<title>", p);
                 if (t == std::string::npos)
                     break;
@@ -1113,18 +1285,22 @@ namespace m8ax
                 }
                 if (title.find("Cointelegraph.com News") != std::string::npos)
                     continue;
+                if (title.size() > 512)
+                    title.resize(512);
                 if (title.size() > 12)
                 {
-                    // El <link> De Este Item, Para Pinchar La Noticia Y Abrirla.
-                    // Solo http/https Limpio; Si No Vale, Vacio Y No Se Abre Nada.
+                    // El enlace de esta noticia, para abrirla en el
+                    // navegador al pincharla en la pantalla. Solo
+                    // http/https limpio; si no vale, vacio.
                     std::string link;
-                    size_t finItem = body.find("<item>", p);
-                    size_t lt = body.find("<link>", p);
-                    if (lt != std::string::npos &&
-                        (finItem == std::string::npos || lt < finItem))
+                    size_t finItem = body.find("<item>", item + 6);
+                    if (finItem == std::string::npos)
+                        finItem = body.size();
+                    size_t lt = body.find("<link>", item);
+                    if (lt != std::string::npos && lt < finItem)
                     {
                         size_t le = body.find("</link>", lt);
-                        if (le != std::string::npos)
+                        if (le != std::string::npos && le < finItem)
                             link = body.substr(lt + 6, le - lt - 6);
                     }
                     size_t cd2 = link.find("<![CDATA[");
@@ -1134,13 +1310,17 @@ namespace m8ax
                         if (ce2 != std::string::npos)
                             link = link.substr(cd2 + 9, ce2 - cd2 - 9);
                     }
+                    for (size_t a = 0;
+                         (a = link.find("&amp;", a)) != std::string::npos;)
+                        link.replace(a, 5, "&");
                     size_t a2 = link.find_first_not_of(" \t\r\n");
                     size_t b2 = link.find_last_not_of(" \t\r\n");
                     link = a2 == std::string::npos ? "" : link.substr(a2, b2 - a2 + 1);
-                    bool vale = link.rfind("https://", 0) == 0 ||
-                                link.rfind("http://", 0) == 0;
-                    if (vale && link.find_first_of(" \t\r\n\"'<>") != std::string::npos)
-                        vale = false;
+                    bool vale = link.size() <= 2048 &&
+                                (link.rfind("https://", 0) == 0 ||
+                                 link.rfind("http://", 0) == 0) &&
+                                link.find_first_of(" \t\r\n<>\"'") ==
+                                    std::string::npos;
                     news.push_back(title);
                     links.push_back(vale ? link : "");
                 }
@@ -1168,6 +1348,37 @@ namespace m8ax
         state_.log("M8AX - Ningun Feed Ha Dado Noticias (Cointelegraph)");
     }
 
+    // Si mino un bloque aviso ya, no espero al mensaje de las horas.
+    // Una sola vez por bloque: validsSeen_ guarda los ya avisados.
+    void NetDataService::maybeSendBlockTelegram()
+    {
+        uint64_t valids = uint64_t(stats_.valids.load());
+        if (valids < validsSeen_)
+            validsSeen_ = valids; // Contador reiniciado al rearrancar
+        if (valids == validsSeen_)
+            return;
+        if (cfg_.telegramToken.empty() || cfg_.telegramChatId.empty())
+        {
+            validsSeen_ = valids; // Sin bot no hay aviso que dar
+            return;
+        }
+        int64_t now = nowEpoch();
+        if (lastBlockTelegramTry_ && now - lastBlockTelegramTry_ < 300)
+            return; // Reintento a los 5 min, como el mensaje normal
+        lastBlockTelegramTry_ = now;
+        state_.log("M8AX - Enviando Mensaje A Telegram...");
+        std::string path = "/bot" + cfg_.telegramToken + "/sendMessage";
+        std::string post =
+            "chat_id=" + urlEncode(cfg_.telegramChatId) +
+            "&text=" + urlEncode("||| ¡ BLOQUE MINADO ! ¡ A COBRAR ! :) |||");
+        std::string resp = httpRequest("api.telegram.org", path, true, post);
+        bool sent = resp.find("\"ok\":true") != std::string::npos;
+        if (sent)
+            validsSeen_ = valids;
+        state_.log(sent ? "M8AX - Mensaje Enviado A Telegram..."
+                        : "M8AX - Telegram No Lo Acepto O No Contesto");
+    }
+
     void NetDataService::maybeSendTelegram()
     {
         // El Primer Mensaje Al Pasar El Intervalo Desde El Arranque, Como En Mi Firmware.
@@ -1184,94 +1395,115 @@ namespace m8ax
         if (now - startEpoch_ < interval || now - lastTelegram_ < interval)
             return;
 
-        TelegramData d;
-        d.nowEpoch = now;
-        d.messageNumber = telegramNumber_;
-        d.telegramMinutes = minutes;
-        d.startEpoch = startEpoch_;
-        d.miningSeconds = now - startEpoch_;
+        // Si hay pendiente de un reintento mando ese mismo:
+        // ni otra partida de cifras ni otro guardado.
+        if (pendingTelegram_.empty())
         {
-            std::lock_guard<std::mutex> lk(data_.mutex);
-            d.city = data_.weatherOk ? data_.city : "Quien Sabe Donde";
-            char tb[32];
-            if (data_.weatherOk)
+            TelegramData d;
+            d.nowEpoch = now;
+            d.messageNumber = telegramNumber_;
+            d.telegramMinutes = minutes;
+            d.startEpoch = startEpoch_;
+            d.miningSeconds = now - startEpoch_;
             {
-                snprintf(tb, sizeof tb, "%+d\xC2\xB0"
-                                        "C",
-                         int(std::lround(data_.temperature)));
-                d.temperatureText = tb;
+                std::lock_guard<std::mutex> lk(data_.mutex);
+                d.city = data_.weatherOk ? data_.city : "Quien Sabe Donde";
+                char tb[32];
+                if (data_.weatherOk)
+                {
+                    snprintf(tb, sizeof tb, "%+d\xC2\xB0"
+                                            "C",
+                             int(std::lround(data_.temperature)));
+                    d.temperatureText = tb;
+                }
+                if (!data_.sunrise.empty() && !data_.sunset.empty())
+                    d.sunriseSunset = "Sol ^ - " + data_.sunrise + " | Sol v - " + data_.sunset;
+                if (data_.btcUsd > 0)
+                {
+                    char pb[32];
+                    snprintf(pb, sizeof pb, "%d$", int(data_.btcUsd));
+                    d.btcPriceText = pb;
+                }
+                d.variationDay = data_.variationDay;
+                d.variationWeek = data_.variationWeek;
+                d.blockHeight = data_.blockHeight;
+                d.publicIp = data_.publicIp.empty() ? "ERROR" : data_.publicIp;
+                d.cryptoPrices = data_.prices;
+                d.cryptoOk = data_.cryptoOkEpoch > 0;
+                d.cryptoStaleMinutes = d.cryptoOk ? int((now - data_.cryptoOkEpoch) / 60) : -1;
             }
-            if (!data_.sunrise.empty() && !data_.sunset.empty())
-                d.sunriseSunset = "Sol ^ - " + data_.sunrise + " | Sol v - " + data_.sunset;
-            if (data_.btcUsd > 0)
+            // Zona Horaria Local, En Horas Enteras Como El Firmware
             {
-                char pb[32];
-                snprintf(pb, sizeof pb, "%d$", int(data_.btcUsd));
-                d.btcPriceText = pb;
-            }
-            d.variationDay = data_.variationDay;
-            d.variationWeek = data_.variationWeek;
-            d.blockHeight = data_.blockHeight;
-            d.publicIp = data_.publicIp.empty() ? "ERROR" : data_.publicIp;
-            d.cryptoPrices = data_.prices;
-            d.cryptoOk = data_.cryptoOkEpoch > 0;
-            d.cryptoStaleMinutes = d.cryptoOk ? int((now - data_.cryptoOkEpoch) / 60) : -1;
-        }
-        // Zona Horaria Local, En Horas Enteras Como El Firmware
-        {
-            std::time_t t = std::time_t(now);
-            std::tm lt{}, gt{};
+                std::time_t t = std::time_t(now);
+                std::tm lt{}, gt{};
 #ifdef _WIN32
-            localtime_s(&lt, &t);
-            gmtime_s(&gt, &t);
+                localtime_s(&lt, &t);
+                gmtime_s(&gt, &t);
 #else
-            localtime_r(&t, &lt);
-            gmtime_r(&t, &gt);
+                localtime_r(&t, &lt);
+                gmtime_r(&t, &gt);
 #endif
-            int diff = (lt.tm_hour - gt.tm_hour) * 60 + (lt.tm_min - gt.tm_min);
-            if (lt.tm_mday != gt.tm_mday)
-                diff += (lt.tm_mday > gt.tm_mday ? 1440 : -1440);
-            d.utcOffsetHours = diff / 60;
-        }
-        d.hashrateText = formatHashrate(stats_.hashrate.load());
-        d.hashrateMaxText = formatHashrate(stats_.hashrateMax.load());
-        d.hashrateMinText = formatHashrate(stats_.hashrateMin.load());
-        d.sdSpaceText = sd_.espacioTexto();
-        d.templates = stats_.templates.load();
-        d.sharesSent = stats_.shares32bit.load(); // completedShares Del Firmware
-        d.sharesRejected = stats_.sharesRejected.load();
-        char bb[64];
-        snprintf(bb, sizeof bb, "%.4f", stats_.bestDifficulty.load());
-        d.bestDiffText = bb;
-        d.totalKHashes = double(stats_.totalHashes.load()) / 1000.0;
-        d.pool = cfg_.pool;
-        d.poolPort = cfg_.port;
-        d.wallet = cfg_.wallet;
-        d.worker = cfg_.worker;
-        d.wifiText = std::string("Red - PC | Pool ") +
-                     (stats_.connected.load() ? "Conectada" : "Sin Conexion");
-        d.blockMined = stats_.valids.load() > 0;
-        d.cifrasGame = cifrasGame_;
-        d.cifrasHits = cifrasHits_;
-        d.cifrasMisses = cifrasMisses_;
-        std::random_device rd;
-        d.random1 = rd();
-        d.random2 = rd();
-        d.random3 = rd();
-        d.cifrasSeed = rd();
-        d.urlIndex = int(rd() % 6);
+                int diff = (lt.tm_hour - gt.tm_hour) * 60 + (lt.tm_min - gt.tm_min);
+                if (lt.tm_mday != gt.tm_mday)
+                    diff += (lt.tm_mday > gt.tm_mday ? 1440 : -1440);
+                d.utcOffsetHours = diff / 60;
+            }
+            // Que nunca salga el actual por debajo del MIN ni por
+            // encima del MAX, ni en el arranque con el MIN a cero.
+            double hrAhora = stats_.hashrate.load();
+            double hrMax = std::max(stats_.hashrateMax.load(), hrAhora);
+            double hrMin = stats_.hashrateMin.load();
+            if (hrMin == 0 || hrMin > hrAhora)
+                hrMin = hrAhora;
+            d.hashrateText = formatHashrate(hrAhora);
+            d.hashrateMaxText = formatHashrate(hrMax);
+            d.hashrateMinText = formatHashrate(hrMin);
+            d.sdSpaceText = sd_.espacioTexto();
+            d.templates = stats_.templates.load();
+            d.shares32bit = stats_.shares32bit.load();
+            d.sharesSent = stats_.sharesSent.load();
+            d.sharesRejected = stats_.sharesRejected.load();
+            char bb[64];
+            snprintf(bb, sizeof bb, "%.4f", stats_.bestDifficulty.load());
+            d.bestDiffText = bb;
+            d.totalKHashes = double(stats_.totalHashes.load()) / 1000.0;
+            d.pool = cfg_.pool;
+            d.poolPort = cfg_.port;
+            d.wallet = cfg_.wallet;
+            d.worker = cfg_.worker;
+            d.wifiText = std::string("Red - PC | Pool ") +
+                         (stats_.connected.load() ? "Conectada" : "Sin Conexion");
+            uint64_t validsAlMontar = uint64_t(stats_.valids.load());
+            d.blockMined = validsAlMontar > 0;
+            d.cifrasGame = cifrasGame_;
+            d.cifrasHits = cifrasHits_;
+            d.cifrasMisses = cifrasMisses_;
+            std::random_device rd;
+            d.random1 = rd();
+            d.random2 = rd();
+            d.random3 = rd();
+            d.cifrasSeed = rd();
+            d.urlIndex = int(rd() % 6);
 #ifdef _WIN32
-        d.mac4 = mac4Real();
+            d.mac4 = mac4Real();
 #endif
-        std::string msg = buildTelegramMessage(d);
-        cifrasGame_ = d.cifrasGame;
-        cifrasHits_ = d.cifrasHits;
-        cifrasMisses_ = d.cifrasMisses;
+            pendingTelegram_ = buildTelegramMessage(d);
+            cifrasGame_ = d.cifrasGame;
+            cifrasHits_ = d.cifrasHits;
+            cifrasMisses_ = d.cifrasMisses;
+            pendingTelegramSaved_ = false;
+            pendingTelegramValids_ = validsAlMontar;
+        }
 
         // Grabo Siempre En El SSD, Haya Telegram Configurado O No.
-        bool saved = sd_.guardaTelegram(msg);
-        state_.log(saved ? "M8AX - Telegram Guardado En El SSD ( -M8AX-NerdMinerV2-PG-M8AX-Logs )..."
-                         : "M8AX - No Se Pudo Guardar En El SSD (Disco)");
+        // Una sola vez por mensaje, aunque luego reintente el envio.
+        if (!pendingTelegramSaved_)
+        {
+            bool saved = sd_.guardaTelegram(pendingTelegram_);
+            pendingTelegramSaved_ = saved;
+            state_.log(saved ? "M8AX - Telegram Guardado En El SSD ( -M8AX-NerdMinerV2-PG-M8AX-Logs )..."
+                             : "M8AX - No Se Pudo Guardar En El SSD (Disco)");
+        }
 
         bool botOk = !cfg_.telegramToken.empty() && !cfg_.telegramChatId.empty();
         bool sent = true;
@@ -1280,7 +1512,7 @@ namespace m8ax
             state_.log("M8AX - Enviando Mensaje A Telegram...");
             std::string path = "/bot" + cfg_.telegramToken + "/sendMessage";
             std::string post = "chat_id=" + urlEncode(cfg_.telegramChatId) +
-                               "&text=" + urlEncode(msg);
+                               "&text=" + urlEncode(pendingTelegram_);
             std::string resp = httpRequest("api.telegram.org", path, true, post);
             sent = resp.find("\"ok\":true") != std::string::npos;
             state_.log(sent ? "M8AX - Mensaje Enviado A Telegram..."
@@ -1288,6 +1520,11 @@ namespace m8ax
         }
         if (sent)
         {
+            // El mensaje ya llevaba la linea de bloque si lo habia:
+            // que el aviso inmediato no lo repita.
+            if (pendingTelegramValids_ > validsSeen_)
+                validsSeen_ = pendingTelegramValids_;
+            pendingTelegram_.clear();
             telegramNumber_++;
             telegramFailures_ = 0;
             lastTelegram_ = now;
@@ -1300,6 +1537,10 @@ namespace m8ax
         }
         else
         {
+            // Lo dejo por imposible. El numero ya se gasto en el
+            // SSD, el siguiente mensaje lleva el siguiente.
+            pendingTelegram_.clear();
+            telegramNumber_++;
             telegramFailures_ = 0;
             lastTelegram_ = now;
         }
